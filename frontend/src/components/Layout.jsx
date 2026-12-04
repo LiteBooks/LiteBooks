@@ -17,6 +17,7 @@ import LockRounded from "@mui/icons-material/LockRounded";
 import LogoutRounded from "@mui/icons-material/LogoutRounded";
 import ManageAccountsRounded from "@mui/icons-material/ManageAccountsRounded";
 import MenuRounded from "@mui/icons-material/MenuRounded";
+import NotificationsRounded from "@mui/icons-material/NotificationsRounded";
 import PeopleRounded from "@mui/icons-material/PeopleRounded";
 import ReceiptLongRounded from "@mui/icons-material/ReceiptLongRounded";
 import WalletRounded from "@mui/icons-material/WalletRounded";
@@ -57,6 +58,7 @@ function navGroups(session) {
       { label: "Period locks", to: "/settings/periods/", Icon: LockRounded, show: admin },
       { label: "Users", to: "/settings/users/", Icon: GroupRounded, show: admin },
       { label: "AI access", to: "/settings/ai/", Icon: AutoAwesomeRounded },
+      { label: "Notifications", to: "/settings/notifications/", Icon: NotificationsRounded, show: admin },
       { label: "Statement imports", to: "/settings/imports/", Icon: SyncAltRounded, show: admin },
       { label: "Software update", to: "/settings/updates/", Icon: SystemUpdateAltRounded, show: admin, badge: Boolean(session.update_available) },
     ] },

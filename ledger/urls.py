@@ -35,6 +35,7 @@ urlpatterns = [
     path("settings/users/<int:pk>/edit/", spa.spa, name="user-edit"),
     path("settings/updates/", spa.spa, name="system-update"),
     path("settings/ai/", spa.spa, name="ai-access"),
+    path("settings/notifications/", spa.spa, name="notification-settings"),
     path("audit/", spa.spa, name="audit-list"),
     path("founder-expenses/", spa.spa, name="founder-expenses"),
     path("attachments/<int:pk>/download/", views.attachment_download, name="attachment-download"),

@@ -636,6 +636,11 @@ class StatementBalance(models.Model):
     account = models.ForeignKey(Account, on_delete=models.CASCADE, related_name="statement_balances")
     statement_end_date = models.DateField()
     statement_ending_balance = models.DecimalField(max_digits=15, decimal_places=2)
+    # Card statements only: when this statement's payment is due, and the
+    # minimum the issuer requires. A due date here overrides the card's
+    # recurring due day for that billing cycle.
+    payment_due_date = models.DateField(null=True, blank=True)
+    minimum_payment = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True)
     entered_at = models.DateTimeField(auto_now_add=True)
     entered_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
@@ -644,6 +649,113 @@ class StatementBalance(models.Model):
 
     def __str__(self):
         return f"{self.account} statement {self.statement_end_date}"
+
+
+# -- Payment reminders ---------------------------------------------------------
+#
+# Reminders that a credit card payment is coming due, sent to chat apps
+# (Discord, Slack, ntfy, or any webhook) by the scheduler loop that runs beside
+# the web server (manage.py send_reminders --loop).
+
+
+class NotificationChannel(TimeStampedModel):
+    """Somewhere reminders are posted. The URL is a secret: anyone holding a
+    Discord or Slack webhook URL can post to that channel."""
+
+    class Kind(models.TextChoices):
+        DISCORD = "discord", "Discord"
+        SLACK = "slack", "Slack"
+        NTFY = "ntfy", "ntfy"
+        WEBHOOK = "webhook", "Webhook (JSON)"
+
+    name = models.CharField(max_length=80)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    url = models.URLField(max_length=500)
+    is_active = models.BooleanField(default=True)
+    last_sent_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["name", "pk"]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_kind_display()})"
+
+
+class CardReminder(TimeStampedModel):
+    """When a credit card's payment is due and when to be reminded of it.
+
+    due_day repeats monthly (clamped to the last day of short months). A
+    statement entered with its own payment_due_date replaces the recurring
+    date for that cycle, so either or both may be used.
+    """
+
+    account = models.OneToOneField(Account, on_delete=models.CASCADE, related_name="card_reminder")
+    is_active = models.BooleanField(default=True)
+    due_day = models.PositiveSmallIntegerField(null=True, blank=True)
+    days_before = models.JSONField(default=list)
+    remind_at = models.TimeField()
+    channels = models.ManyToManyField(NotificationChannel, blank=True, related_name="card_reminders")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    MAX_DAYS_BEFORE = 30
+
+    def __str__(self):
+        return f"reminder for {self.account}"
+
+
+class ReminderDelivery(models.Model):
+    """One reminder for one due date, offset, and channel. The unique
+    constraint is what keeps a restarted or doubled scheduler from posting the
+    same reminder twice."""
+
+    class Status(models.TextChoices):
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+        SKIPPED = "skipped", "Skipped"
+
+    MAX_ATTEMPTS = 5
+
+    reminder = models.ForeignKey(CardReminder, on_delete=models.CASCADE, related_name="deliveries")
+    channel = models.ForeignKey(NotificationChannel, on_delete=models.CASCADE, related_name="deliveries")
+    due_date = models.DateField()
+    days_before = models.PositiveSmallIntegerField()
+    status = models.CharField(max_length=10, choices=Status.choices)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    message = models.TextField(blank=True)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["reminder", "channel", "due_date", "days_before"], name="unique_reminder_delivery"),
+        ]
+
+    def __str__(self):
+        return f"{self.reminder.account} due {self.due_date} -{self.days_before}d via {self.channel}: {self.status}"
+
+
+class ReminderSchedulerState(models.Model):
+    """When the scheduler loop last ran, so the UI can tell a stopped
+    scheduler from a quiet one. A singleton."""
+
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True)
+
+    def __str__(self):
+        return "reminder scheduler"
+
+    @classmethod
+    def load(cls):
+        found, _ = cls.objects.get_or_create(pk=1)
+        return found
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
 
 
 # -- Founder-borne expenses ----------------------------------------------------

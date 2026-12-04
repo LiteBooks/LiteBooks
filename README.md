@@ -135,6 +135,20 @@ LiteBooks has a built-in [Model Context Protocol](https://modelcontextprotocol.i
 
 Every import and edit goes through the normal posting rules: entries must balance, closed months reject changes, and the audit history records who made each change. Each imported row stores a reference, so importing an overlapping statement again skips the rows that are already on the books. Revoke a token from **AI access** at any time.
 
+## Credit card payment reminders
+
+LiteBooks can post a reminder to Discord, Slack, an [ntfy](https://ntfy.sh) topic, or any JSON webhook before a credit card payment is due.
+
+1. In Discord, open the channel's **Edit Channel > Integrations > Webhooks**, create a webhook, and copy its URL. Treat that URL like a password: anyone who has it can post to the channel.
+2. In LiteBooks, an administrator opens **Settings > Notifications**, adds the channel, and clicks **Send test**.
+3. On each credit card's account page, under **Payment reminders**, set:
+   - **Due day of month**: the card's usual due day (the 31st means the last day of shorter months). Leave it blank to rely only on statement due dates.
+   - **Days before**: one or more numbers, such as `5, 1`. Use `0` for the morning the payment is due.
+   - **Time**: when to post, in the `DJANGO_TIME_ZONE` time zone.
+4. When you enter a card statement balance, you can also enter its **Payment due date** and **Minimum payment**. That date replaces the recurring due day for that month, and the reminder includes the statement balance and minimum.
+
+The scheduler runs inside the `web` container and checks once a minute. If LiteBooks was down at a reminder's time, it posts the most recent missed reminder when it comes back, as long as the due date has not passed. Set `LITEBOOKS_REMINDERS_ENABLED=false` in `.env` to turn it off. When running LiteBooks outside Docker, start it with `python manage.py send_reminders --loop`.
+
 ## Update LiteBooks
 
 LiteBooks updates itself from the web interface. Sign in as an owner and open
@@ -275,4 +289,4 @@ The most common first-install cause is an unchanged or mismatched `POSTGRES_PASS
 
 ## Where your data goes
 
-LiteBooks does not require a cloud service or email provider. The application, database, credentials, and uploaded documents remain on the Docker host and in the backups you create. Normal Docker container replacement and application updates preserve the named volumes.
+LiteBooks does not require a cloud service or email provider. The only outbound messages it sends are the payment reminders you configure, to the channels you add. The application, database, credentials, and uploaded documents remain on the Docker host and in the backups you create. Normal Docker container replacement and application updates preserve the named volumes.

@@ -53,4 +53,11 @@ if [ "${LITEBOOKS_COLLECT_STATIC:-false}" = "true" ]; then
   python "${MANAGE_PY}" collectstatic --noinput || echo "Static collection skipped or not configured." >&2
 fi
 
+# The payment reminder scheduler runs beside the web server in this container,
+# so it is updated and restarted together with it.
+if [ "${1:-}" = "gunicorn" ] && [ "${LITEBOOKS_REMINDERS_ENABLED:-true}" = "true" ]; then
+  echo "Starting payment reminder scheduler..."
+  python "${MANAGE_PY}" send_reminders --loop &
+fi
+
 exec "$@"

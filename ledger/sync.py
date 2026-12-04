@@ -34,14 +34,29 @@ def mark_synced(account, at=None):
     return at
 
 
-def record_statement_balance(*, account, statement_end_date, statement_ending_balance, user=None):
+def _check_amount(value, field):
+    if not value.is_finite() or abs(value) >= Decimal("1e13"):
+        raise ValidationError({field: "Enter a valid amount."})
+    if value != value.quantize(Decimal("0.01")):
+        raise ValidationError({field: "Use at most two decimal places."})
+
+
+def record_statement_balance(*, account, statement_end_date, statement_ending_balance, user=None, payment_due_date=None, minimum_payment=None):
     if not is_synced_account(account):
         raise ValidationError({"account": "Statement balances can only be entered for bank and credit card accounts."})
-    if not statement_ending_balance.is_finite() or abs(statement_ending_balance) >= Decimal("1e13"):
-        raise ValidationError({"statement_ending_balance": "Enter a valid amount."})
-    if statement_ending_balance != statement_ending_balance.quantize(Decimal("0.01")):
-        raise ValidationError({"statement_ending_balance": "Use at most two decimal places."})
-    return StatementBalance.objects.create(account=account, statement_end_date=statement_end_date, statement_ending_balance=statement_ending_balance, entered_by=user)
+    _check_amount(statement_ending_balance, "statement_ending_balance")
+    if (payment_due_date is not None or minimum_payment is not None) and account.subtype != Account.Subtype.CREDIT_CARD:
+        raise ValidationError({"payment_due_date": "Payment due dates can only be entered for credit card statements."})
+    if payment_due_date is not None and payment_due_date < statement_end_date:
+        raise ValidationError({"payment_due_date": "The payment due date cannot be before the statement end date."})
+    if minimum_payment is not None:
+        _check_amount(minimum_payment, "minimum_payment")
+        if minimum_payment < 0:
+            raise ValidationError({"minimum_payment": "Enter the minimum payment as a positive amount."})
+    return StatementBalance.objects.create(
+        account=account, statement_end_date=statement_end_date, statement_ending_balance=statement_ending_balance,
+        payment_due_date=payment_due_date, minimum_payment=minimum_payment, entered_by=user,
+    )
 
 
 def book_balance(account, as_of=None):
@@ -57,6 +72,17 @@ def money(value):
     return None if value is None else f"{value:.2f}"
 
 
+def statement_json(statement):
+    result = {
+        "statement_end_date": statement.statement_end_date.isoformat(),
+        "statement_ending_balance": money(statement.statement_ending_balance),
+    }
+    if statement.account.subtype == Account.Subtype.CREDIT_CARD:
+        result["payment_due_date"] = statement.payment_due_date.isoformat() if statement.payment_due_date else None
+        result["minimum_payment"] = money(statement.minimum_payment)
+    return result
+
+
 def sync_status(account):
     state = AccountSyncState.objects.filter(account=account).first()
     last_date = JournalLine.objects.filter(account=account, entry__status=JournalEntry.Status.POSTED).aggregate(latest=Max("entry__date"))["latest"]
@@ -69,10 +95,7 @@ def sync_status(account):
         "last_synced_at": state.last_synced_at.isoformat() if state else None,
         "last_transaction_date": last_date.isoformat() if last_date else None,
         "book_balance": money(book_balance(account)),
-        "latest_statement": {
-            "statement_end_date": statement.statement_end_date.isoformat(),
-            "statement_ending_balance": money(statement.statement_ending_balance),
-        } if statement else None,
+        "latest_statement": statement_json(statement) if statement else None,
         "book_balance_at_statement_date": money(at_statement),
         "difference_vs_statement": money(at_statement - statement.statement_ending_balance) if statement else None,
     }
