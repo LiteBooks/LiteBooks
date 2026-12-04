@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<title>LiteBooks</title>
+<defs><filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14"/></filter><linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient><linearGradient id="g-stem" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3CCB98"/><stop offset="1" stop-color="#157A5C"/></linearGradient><clipPath id="clip-stem"><rect x="128" y="96" width="112" height="320" rx="56" /></clipPath><linearGradient id="g-foot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFC35C"/><stop offset="1" stop-color="#E07A2E"/></linearGradient><clipPath id="clip-foot"><rect x="128" y="304" width="268" height="112" rx="56" /></clipPath><linearGradient id="g-coin" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6FA8FF"/><stop offset="1" stop-color="#2F5FD0"/></linearGradient><clipPath id="clip-coin"><circle cx="330" cy="190" r="62" /></clipPath><linearGradient id="g-over0" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#23A67D"/><stop offset="1" stop-color="#0A5C45"/></linearGradient></defs>
+<g transform="translate(256 256) scale(1.2) translate(-256 -256)">
+<g filter="url(#shadow)" opacity=".22" transform="translate(0 16)"><rect x="128" y="96" width="112" height="320" rx="56" fill="#0B2A22"/><rect x="128" y="304" width="268" height="112" rx="56" fill="#0B2A22"/><circle cx="330" cy="190" r="62" fill="#0B2A22"/></g>
+<rect x="128" y="96" width="112" height="320" rx="56" fill="url(#g-stem)" fill-opacity=".94"/><rect x="128" y="304" width="268" height="112" rx="56" fill="url(#g-foot)" fill-opacity=".94"/><circle cx="330" cy="190" r="62" fill="url(#g-coin)" fill-opacity=".94"/>
+<g clip-path="url(#clip-stem)"><rect x="128" y="304" width="268" height="112" rx="56" fill="url(#g-over0)" fill-opacity=".92"/></g>
+
+<g opacity=".9"><rect x="128" y="96" width="112" height="320" rx="56" fill="url(#gloss)"/><rect x="128" y="304" width="268" height="112" rx="56" fill="url(#gloss)"/><circle cx="330" cy="190" r="62" fill="url(#gloss)"/></g>
+</g>
+</svg>
