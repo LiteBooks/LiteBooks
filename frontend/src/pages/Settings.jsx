@@ -242,3 +242,72 @@ export function ImportSettingsPage() {
     </Page>
   );
 }
+
+const channelHelp = {
+  discord: "In Discord: Server Settings → Integrations → Webhooks → New Webhook, choose the channel, then Copy Webhook URL.",
+  slack: "In Slack: create an app with Incoming Webhooks turned on, add a webhook to a channel, and copy its URL.",
+  ntfy: "A topic URL such as https://ntfy.sh/your-long-random-topic (or your own ntfy server). Anyone who knows the topic can read it, so make it hard to guess.",
+  webhook: "Any URL that accepts a JSON POST: Home Assistant, Zapier, n8n, or your own script.",
+};
+
+function formatDateTime(value) {
+  return value ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value)) : "Never";
+}
+
+export function SchedulerStatus({ scheduler }) {
+  if (!scheduler) return null;
+  if (scheduler.running) return <Alert severity={scheduler.last_error ? "warning" : "success"} sx={{ mb: 3 }}>Reminder scheduler is running (last check {formatDateTime(scheduler.last_run_at)}). Reminder times are in {scheduler.time_zone}.{scheduler.last_error && " Its last run reported an error; check the web container logs."}</Alert>;
+  return <Alert severity="warning" sx={{ mb: 3 }}>The reminder scheduler {scheduler.last_run_at ? `last ran ${formatDateTime(scheduler.last_run_at)}` : "has not run yet"}, so reminders are not being sent. It starts with the web container unless LITEBOOKS_REMINDERS_ENABLED=false; when running LiteBooks outside Docker, run <code>python manage.py send_reminders --loop</code>.</Alert>;
+}
+
+export function NotificationsPage() {
+  const { notify } = useApp();
+  const { data, loading, error, reload } = useApiData("/api/notifications/channels/", []);
+  const blank = { name: "", kind: "discord", url: "" };
+  const [values, setValues] = useState(blank);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(null);
+  const [confirm, setConfirm] = useState(null);
+  const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
+  const create = async (event) => {
+    event.preventDefault(); setSaving(true); setErrors({});
+    try { const response = await api("/api/notifications/channels/", { method: "POST", body: values }); setValues(blank); await reload(); notify(`${response.channel.name} added. Send a test to check it.`); }
+    catch (failure) { setErrors({ ...(failure.fields || {}), __all__: failure.message }); }
+    finally { setSaving(false); }
+  };
+  const test = async (row) => {
+    setTesting(row.id);
+    try { await api(`/api/notifications/channels/${row.id}/test/`, { method: "POST" }); notify(`Test message sent to ${row.name}.`); }
+    catch (failure) { notify(failure.message, "error"); }
+    finally { setTesting(null); await reload(); }
+  };
+  const toggle = async (row) => { try { await api(`/api/notifications/channels/${row.id}/`, { method: "POST", body: { name: row.name, kind: row.kind, is_active: !row.is_active } }); await reload(); } catch (failure) { notify(failure.message, "error"); } };
+  const remove = async () => { try { await api(`/api/notifications/channels/${confirm.id}/`, { method: "DELETE" }); notify(`${confirm.name} removed.`); setConfirm(null); await reload(); } catch (failure) { notify(failure.message, "error"); } };
+  return (
+    <Page title="Notifications" eyebrow="Integrations" subtitle="Where LiteBooks posts credit card payment reminders. Set each card's due date and reminder times on its account page." crumbs={[{ label: "Settings" }, { label: "Notifications" }]}>
+      {data && <SchedulerStatus scheduler={data.scheduler} />}
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "minmax(0, 1.5fr) 380px" }, gap: 3, alignItems: "start" }}>
+        <Box sx={{ minWidth: 0 }}>{loading ? <LoadingState /> : error ? <ErrorState error={error} /> : <DataTable rows={data.channels} emptyTitle="No channels yet" emptyDetail="Add a Discord webhook (or Slack, ntfy, or any webhook) to start receiving reminders." columns={[
+          { key: "name", label: "Name", render: (row) => <><Typography sx={{ fontWeight: 700 }}>{row.name}</Typography><Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>{row.url_hint}</Typography></> },
+          { key: "kind", label: "Type", render: (row) => <Chip size="small" variant="outlined" label={row.kind_label} /> },
+          { key: "status", label: "Status", render: (row) => !row.is_active ? <Chip size="small" label="Off" /> : row.last_error ? <Chip size="small" color="error" variant="outlined" label="Failing" title={row.last_error} /> : <Chip size="small" color="success" variant="outlined" label="On" /> },
+          { key: "last_sent_at", label: "Last delivered", render: (row) => <>{formatDateTime(row.last_sent_at)}{row.last_error && <Typography variant="caption" color="error" sx={{ display: "block", maxWidth: 260 }}>{row.last_error}</Typography>}</> },
+          { key: "actions", label: "", align: "right", render: (row) => <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}><Button size="small" disabled={testing === row.id} onClick={() => test(row)}>{testing === row.id ? "Sending…" : "Send test"}</Button><Button size="small" color="inherit" onClick={() => toggle(row)}>{row.is_active ? "Turn off" : "Turn on"}</Button><Button size="small" color="error" startIcon={<DeleteOutlineRounded />} onClick={() => setConfirm(row)}>Delete</Button></Stack> },
+        ]} />}</Box>
+        <Paper component="form" onSubmit={create} variant="outlined" sx={{ p: 2.5 }}>
+          <Typography variant="h2" sx={{ mb: 2 }}>New channel</Typography>
+          {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
+          <Stack spacing={2}>
+            <TextField required select label="Type" value={values.kind} onChange={set("kind")}>{(data?.kinds || []).map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</TextField>
+            <TextField required label="Name" placeholder="#finance on Discord" value={values.name} onChange={set("name")} error={Boolean(fieldError(errors, "name"))} helperText={fieldError(errors, "name")} />
+            <TextField required label="URL" type="url" autoComplete="off" value={values.url} onChange={set("url")} error={Boolean(fieldError(errors, "url"))} helperText={fieldError(errors, "url") || channelHelp[values.kind]} />
+            <Alert severity="info" variant="outlined">Treat the URL like a password: anyone who has it can post to that channel. LiteBooks shows only its last few characters after saving.</Alert>
+            <Button type="submit" variant="contained" disabled={saving}>Add channel</Button>
+          </Stack>
+        </Paper>
+      </Box>
+      <Dialog open={Boolean(confirm)} onClose={() => setConfirm(null)}><DialogTitle>Delete {confirm?.name}?</DialogTitle><DialogContent><DialogContentText>Cards that remind through this channel stop posting to it. Its delivery history is removed too.</DialogContentText></DialogContent><DialogActions><Button onClick={() => setConfirm(null)} color="inherit">Cancel</Button><Button onClick={remove} variant="contained" color="error">Delete channel</Button></DialogActions></Dialog>
+    </Page>
+  );
+}

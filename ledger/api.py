@@ -16,12 +16,12 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from .forms import AccountForm, AccountingPeriodForm, BusinessDocumentForm, ContactForm, ProfileForm, UserCreateForm, UserUpdateForm
-from .models import Account, AccountingPeriod, ApiToken, AuditEvent, BusinessDocument, Contact, FounderExpense, FounderExpenseReceipt, FounderExpenseSettings, JournalEntry, JournalLine, OwnerActivity, OwnerInterestPeriod, PartnershipSettings, ReservedInterestPeriod, UserProfile
+from .models import Account, AccountingPeriod, ApiToken, AuditEvent, BusinessDocument, CardReminder, Contact, FounderExpense, FounderExpenseReceipt, FounderExpenseSettings, JournalEntry, JournalLine, NotificationChannel, OwnerActivity, OwnerInterestPeriod, PartnershipSettings, ReservedInterestPeriod, UserProfile
 from .partnership import capital_account_rollforward, delete_interest, end_interest, owner_interest_json, partner_allocation_report, reserved_interest_json, save_owner_interest, save_reserved_interest, save_settings, settings_json
 from .permissions import ROLE_LEVEL, user_role
 from .reporting import account_rows, aging, balance_sheet, income_statement, owner_balances, trial_balance
 from .services import can_delete_entry, can_edit_document, create_document, create_entry, create_owner_activity, create_payment, delete_entry, record_audit, restore_entry, update_document, update_entry, update_owner_activity
-from . import founder, transfers, updates
+from . import founder, reminders, transfers, updates
 from .sync import is_synced_account, record_statement_balance, sync_status
 
 
@@ -454,6 +454,9 @@ def account_api(request, pk):
         payload = {"account": account_json(account, running), "ledger": ledger}
         if is_synced_account(account):
             payload["sync"] = sync_status(account)
+        if account.subtype == Account.Subtype.CREDIT_CARD:
+            reminder = CardReminder.objects.filter(account=account).first()
+            payload["reminder"] = reminders.card_reminder_json(reminder) if reminder else None
         return JsonResponse(payload)
     if ROLE_LEVEL[user_role(request.user)] < ROLE_LEVEL[UserProfile.Role.ADMIN]:
         return JsonResponse({"error": "Administrator access is required."}, status=403)
@@ -474,9 +477,16 @@ def account_statement_api(request, pk):
         account=account,
         statement_end_date=date_value(data.get("statement_end_date"), "statement_end_date"),
         statement_ending_balance=decimal_value(data.get("statement_ending_balance"), "statement_ending_balance"),
+        payment_due_date=optional_date_value(data.get("payment_due_date"), "payment_due_date"),
+        minimum_payment=decimal_value(data.get("minimum_payment"), "minimum_payment") if data.get("minimum_payment") not in (None, "") else None,
         user=request.user,
     )
-    record_audit(request.user, "created", statement, after={"account": account.code, "statement_end_date": statement.statement_end_date.isoformat(), "statement_ending_balance": money(statement.statement_ending_balance)})
+    after = {"account": account.code, "statement_end_date": statement.statement_end_date.isoformat(), "statement_ending_balance": money(statement.statement_ending_balance)}
+    if statement.payment_due_date:
+        after["payment_due_date"] = statement.payment_due_date.isoformat()
+    if statement.minimum_payment is not None:
+        after["minimum_payment"] = money(statement.minimum_payment)
+    record_audit(request.user, "created", statement, after=after)
     return JsonResponse({"sync": sync_status(account)}, status=201)
 
 
@@ -1119,3 +1129,62 @@ def founder_expense_settings_api(request):
             standard_deadline_days=data.get("standard_deadline_days") if data.get("standard_deadline_days") not in (None, "") else None,
         )
     return JsonResponse({"settings": founder.settings_json()})
+
+
+# -- Payment reminders -----------------------------------------------------------
+
+
+def reminder_audit(reminder):
+    return {"account": reminder.account.code, "is_active": reminder.is_active, "due_day": reminder.due_day, "days_before": reminder.days_before, "remind_at": reminder.remind_at.strftime("%H:%M"), "channels": sorted(reminder.channels.values_list("name", flat=True))}
+
+
+@api_view(methods=("GET", "POST"), minimum_role=UserProfile.Role.BOOKKEEPER)
+def account_reminder_api(request, pk):
+    account = get_object_or_404(Account, pk=pk)
+    reminder = CardReminder.objects.filter(account=account).first()
+    if request.method == "POST":
+        before = reminder_audit(reminder) if reminder else None
+        reminder = reminders.save_card_reminder(account=account, data=request_data(request), user=request.user)
+        record_audit(request.user, "updated" if before else "created", reminder, before=before, after=reminder_audit(reminder))
+    return JsonResponse({"reminder": reminders.card_reminder_json(reminder) if reminder else None, "scheduler": reminders.scheduler_json()})
+
+
+@api_view(methods=("GET", "POST"))
+def notification_channels_api(request):
+    """Channels are listed (with masked URLs) to anyone who can set a card reminder; only administrators change them."""
+    if request.method == "POST":
+        if ROLE_LEVEL[user_role(request.user)] < ROLE_LEVEL[UserProfile.Role.ADMIN]:
+            return JsonResponse({"error": "Administrator access is required to change notification channels."}, status=403)
+        channel = reminders.save_channel(data=request_data(request), user=request.user)
+        record_audit(request.user, "created", channel, after={"name": channel.name, "kind": channel.kind, "url": reminders.masked_url(channel.url)})
+        return JsonResponse({"channel": reminders.channel_json(channel)}, status=201)
+    return JsonResponse({
+        "channels": [reminders.channel_json(item) for item in NotificationChannel.objects.all()],
+        "kinds": choice_list(NotificationChannel.Kind.choices),
+        "scheduler": reminders.scheduler_json(),
+    })
+
+
+@api_view(methods=("POST", "DELETE"), minimum_role=UserProfile.Role.ADMIN)
+def notification_channel_api(request, pk):
+    channel = get_object_or_404(NotificationChannel, pk=pk)
+    before = {"name": channel.name, "kind": channel.kind, "url": reminders.masked_url(channel.url), "is_active": channel.is_active}
+    if request.method == "DELETE":
+        record_audit(request.user, "deleted", channel, before=before)
+        channel.delete()
+        return JsonResponse({"ok": True})
+    channel = reminders.save_channel(data=request_data(request), user=request.user, channel=channel)
+    record_audit(request.user, "updated", channel, before=before, after={"name": channel.name, "kind": channel.kind, "url": reminders.masked_url(channel.url), "is_active": channel.is_active})
+    return JsonResponse({"channel": reminders.channel_json(channel)})
+
+
+@api_view(methods=("POST",), minimum_role=UserProfile.Role.ADMIN)
+def notification_channel_test_api(request, pk):
+    channel = get_object_or_404(NotificationChannel, pk=pk)
+    try:
+        reminders.send_test(channel)
+    except reminders.NotificationError as error:
+        channel.refresh_from_db()
+        return JsonResponse({"error": f"The test message was not delivered: {error}", "channel": reminders.channel_json(channel)}, status=502)
+    channel.refresh_from_db()
+    return JsonResponse({"ok": True, "channel": reminders.channel_json(channel)})
