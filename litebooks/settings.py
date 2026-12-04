@@ -107,6 +107,9 @@ LITEBOOKS_UPDATE_CHECK_INTERVAL = int(os.environ.get("LITEBOOKS_UPDATE_CHECK_INT
 LITEBOOKS_UPDATE_STATE_DIR = os.environ.get("LITEBOOKS_UPDATE_STATE_DIR", "/state")
 LITEBOOKS_UPDATE_HTTP_TIMEOUT = int(os.environ.get("LITEBOOKS_UPDATE_HTTP_TIMEOUT", "5"))
 LITEBOOKS_GITHUB_TOKEN = os.environ.get("LITEBOOKS_GITHUB_TOKEN", "")
+# Public image chat apps show beside payment reminders. Discord and ntfy fetch it
+# themselves, so it must be reachable from the internet; set it empty to send none.
+LITEBOOKS_NOTIFICATION_ICON_URL = os.environ.get("LITEBOOKS_NOTIFICATION_ICON_URL", "https://raw.githubusercontent.com/LiteBooks/LiteBooks/main/static/brand/litebooks-512.png")
 
 LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "dashboard"

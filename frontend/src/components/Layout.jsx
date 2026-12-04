@@ -27,6 +27,7 @@ import SyncAltRounded from "@mui/icons-material/SyncAltRounded";
 import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
 import { useTheme } from "@mui/material/styles";
 import { api } from "../api";
+import { BrandMark } from "./Common";
 import { useApp } from "../context";
 import { drawerWidth } from "../theme";
 
@@ -121,7 +122,7 @@ export default function Layout({ children }) {
     <Stack sx={{ height: "100%", bgcolor: "#18332D", color: "white" }}>
       <Toolbar sx={{ px: 2.25, minHeight: "64px !important", flexShrink: 0 }}>
         <Stack component={RouterLink} to="/" direction="row" spacing={1.25} sx={{ alignItems: "center", color: "#FFFFFF", textDecoration: "none", "&:visited": { color: "#FFFFFF" } }} onClick={close}>
-          <Avatar variant="rounded" sx={{ width: 34, height: 34, bgcolor: "secondary.main", fontSize: 12, fontWeight: 900 }}>LB</Avatar>
+          <BrandMark size={36} />
           <Typography variant="h3" color="inherit">LiteBooks</Typography>
         </Stack>
       </Toolbar>
@@ -136,6 +137,7 @@ export default function Layout({ children }) {
       <AppBar position="fixed" color="inherit" elevation={0} sx={{ ml: { md: `${drawerWidth}px` }, width: { md: `calc(100% - ${drawerWidth}px)` }, borderBottom: 1, borderColor: "divider", bgcolor: "rgba(255,255,255,.94)", backdropFilter: "blur(8px)" }}>
         <Toolbar sx={{ minHeight: "64px !important", px: { xs: 1.5, sm: 3 } }}>
           {mobile && <Tooltip title="Open navigation"><IconButton onClick={() => setOpen(true)} edge="start" aria-label="Open navigation"><MenuRounded /></IconButton></Tooltip>}
+          {mobile && <Box component={RouterLink} to="/" aria-label="LiteBooks home" sx={{ ml: 0.5, display: "flex" }}><BrandMark size={32} /></Box>}
           <Box sx={{ flex: 1 }} />
           <Tooltip title="User menu">
             <ButtonBase

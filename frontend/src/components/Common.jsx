@@ -9,6 +9,11 @@ import ChevronRightRounded from "@mui/icons-material/ChevronRightRounded";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import dayjs from "dayjs";
 import { api } from "../api";
+import brandIcon from "../../../static/brand/litebooks.svg";
+
+export function BrandMark({ size = 34, sx }) {
+  return <Box component="img" src={brandIcon} alt="" aria-hidden="true" sx={{ width: size, height: size, display: "block", flexShrink: 0, ...sx }} />;
+}
 
 export function formatMoney(value) {
   const number = Number(value || 0);

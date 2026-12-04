@@ -27,7 +27,7 @@ button, .button { white-space: nowrap; }
 .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 24px 14px 18px; color: white; background: var(--nav); z-index: 20; }
 .brand { display: flex; align-items: center; gap: 10px; color: inherit; font-size: 18px; font-weight: 750; }
 .brand:hover { text-decoration: none; }
-.brand-mark { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 6px; color: var(--nav); background: #f1b45e; font-size: 12px; font-weight: 900; }
+.brand-mark { display: block; width: 36px; height: 36px; flex-shrink: 0; }
 .primary-nav { margin-top: 28px; display: grid; gap: 4px; }
 .primary-nav a, .sidebar-footer a, .link-button { display: block; padding: 9px 11px; border-radius: 5px; color: #dbe5e4; font-weight: 600; }
 .primary-nav a:hover, .sidebar-footer a:hover, .link-button:hover { text-decoration: none; color: white; background: rgba(255,255,255,.08); }

@@ -97,6 +97,20 @@ class SchedulerTests(ReminderTestCase):
         self.assertIsNotNone(self.discord.last_sent_at)
         self.assertIsNotNone(ReminderSchedulerState.load().last_run_at)
 
+    def test_discord_and_ntfy_show_the_litebooks_icon_unless_turned_off(self):
+        ntfy = NotificationChannel.objects.create(name="Phones", kind=NotificationChannel.Kind.NTFY, url="https://ntfy.sh/sample-topic")
+        self.make_reminder(channels=[self.discord, ntfy])
+        with override_settings(LITEBOOKS_NOTIFICATION_ICON_URL="https://example.com/icon.png"):
+            _, post = self.run_at(at(2027, 1, 12, 9, 0))
+        calls = {call.args[0]: call.args for call in post.call_args_list}
+        self.assertEqual(json.loads(calls[DISCORD_URL][1])["avatar_url"], "https://example.com/icon.png")
+        self.assertEqual(calls[ntfy.url][3]["Icon"], "https://example.com/icon.png")
+        with override_settings(LITEBOOKS_NOTIFICATION_ICON_URL=""), mock.patch("ledger.reminders._post") as post:
+            reminders.send_test(self.discord)
+            reminders.send_test(ntfy)
+        self.assertNotIn("avatar_url", json.loads(post.call_args_list[0].args[1]))
+        self.assertNotIn("Icon", post.call_args_list[1].args[3])
+
     def test_the_message_uses_the_statement_balance_and_minimum(self):
         self.make_reminder(due_day=None, days_before=(0,))
         record_statement_balance(account=self.card, statement_end_date=date(2027, 1, 20), statement_ending_balance=Decimal("1234.56"), payment_due_date=date(2027, 2, 17), minimum_payment=Decimal("35.00"))

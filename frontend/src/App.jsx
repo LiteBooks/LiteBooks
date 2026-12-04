@@ -1,7 +1,7 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Box, CircularProgress, Typography } from "@mui/material";
 import Layout from "./components/Layout";
-import { Page } from "./components/Common";
+import { BrandMark, Page } from "./components/Common";
 import { useApp } from "./context";
 import Dashboard from "./pages/Dashboard";
 import { AccountsList, AccountDetail, AccountForm } from "./pages/Accounts";
@@ -18,7 +18,7 @@ import SystemUpdatePage from "./pages/SystemUpdate";
 import { TransactionDetail, TransactionForm, TransactionsList } from "./pages/Transactions";
 
 function FullPageLoading() {
-  return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center" }}><Box sx={{ textAlign: "center" }}><CircularProgress size={32} /><Typography color="text.secondary" sx={{ mt: 1.5 }}>Loading LiteBooks</Typography></Box></Box>;
+  return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center" }}><Box sx={{ textAlign: "center", display: "grid", justifyItems: "center" }}><BrandMark size={56} sx={{ mb: 2 }} /><CircularProgress size={24} /><Typography color="text.secondary" sx={{ mt: 1.5 }}>Loading LiteBooks</Typography></Box></Box>;
 }
 
 function NotFound() {

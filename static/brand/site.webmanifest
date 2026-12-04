@@ -1,0 +1,13 @@
+{
+  "name": "LiteBooks",
+  "short_name": "LiteBooks",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F7F6",
+  "theme_color": "#18332D",
+  "icons": [
+    { "src": "litebooks-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "litebooks-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "litebooks.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

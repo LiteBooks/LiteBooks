@@ -1,8 +1,9 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}Sign in · LiteBooks{% endblock %}
 {% block auth_content %}
 <section class="login-panel">
-  <div class="login-brand"><span class="brand-mark">LB</span><h1>LiteBooks</h1></div>
+  <div class="login-brand"><img class="brand-mark" src="{% static 'brand/litebooks.svg' %}" alt=""><h1>LiteBooks</h1></div>
   <p class="muted">Business books, kept close.</p>
   <form method="post" class="stack-form">
     {% csrf_token %}

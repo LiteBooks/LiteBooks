@@ -170,6 +170,8 @@ def send(channel, details):
     kind = channel.kind
     if kind == NotificationChannel.Kind.DISCORD:
         payload = {"username": "LiteBooks", "content": format_message(details, "discord") if details["event"] != "test" else details["text"], "allowed_mentions": {"parse": []}}
+        if settings.LITEBOOKS_NOTIFICATION_ICON_URL:
+            payload["avatar_url"] = settings.LITEBOOKS_NOTIFICATION_ICON_URL
         _post(channel.url, json.dumps(payload).encode(), "application/json")
     elif kind == NotificationChannel.Kind.SLACK:
         payload = {"text": format_message(details, "slack") if details["event"] != "test" else details["text"]}
@@ -177,7 +179,10 @@ def send(channel, details):
     elif kind == NotificationChannel.Kind.NTFY:
         text = format_message(details) if details["event"] != "test" else details["text"]
         title = _title(details) if details["event"] != "test" else "LiteBooks"
-        _post(channel.url, text.encode(), "text/plain; charset=utf-8", {"Title": title.encode("ascii", "ignore").decode(), "Tags": "credit_card"})
+        headers = {"Title": title.encode("ascii", "ignore").decode(), "Tags": "credit_card"}
+        if settings.LITEBOOKS_NOTIFICATION_ICON_URL:
+            headers["Icon"] = settings.LITEBOOKS_NOTIFICATION_ICON_URL
+        _post(channel.url, text.encode(), "text/plain; charset=utf-8", headers)
     elif kind == NotificationChannel.Kind.WEBHOOK:
         payload = dict(details)
         payload.setdefault("text", format_message(details) if details["event"] != "test" else "")
