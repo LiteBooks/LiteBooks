@@ -4,6 +4,9 @@ WORKDIR /build
 COPY package.json package-lock.json vite.config.js ./
 RUN npm ci
 COPY frontend ./frontend
+# The React app imports the LiteBooks icon from static/brand, which the
+# Django templates also serve, so the two always use the same file.
+COPY static/brand ./static/brand
 RUN npm run build
 
 FROM python:3.13-slim
