@@ -64,7 +64,7 @@ Set `LITEBOOKS_PORT` in `.env` to publish a different host port.
 ## Keeping it updated
 
 After installation, LiteBooks updates itself from **Settings -> Software update** in the
-web interface. See [Update LiteBooks](README.md#update-litebooks) for how that works and
+web interface. See [Update LiteBooks](docs/guide.md#update-litebooks) for how that works and
 how to turn it off.
 
 ## Proxmox
