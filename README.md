@@ -17,6 +17,8 @@
 </p>
 
 <p align="center">
+  <a href="INSTALL.md"><img src="https://img.shields.io/badge/Install-Docker%20Compose-176B52.svg?logo=docker&logoColor=white" alt="Install with Docker Compose"></a>
+  <a href="https://github.com/LiteBooks/LiteBooks/wiki"><img src="https://img.shields.io/badge/Docs-Wiki-A75B27.svg" alt="Documentation wiki"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-CC%20BY--SA%204.0-lightgrey.svg" alt="License: CC BY-SA 4.0"></a>
 </p>
 
