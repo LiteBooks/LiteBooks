@@ -45,6 +45,7 @@ from .models import (
     FounderExpense,
     FounderExpenseReceipt,
     FounderExpenseSettings,
+    ImportReminder,
     JournalEntry,
     JournalLine,
     OwnerActivity,
@@ -60,7 +61,7 @@ from .permissions import ROLE_LEVEL, user_role
 from .reporting import aging, balance_sheet, income_statement, owner_balances, trial_balance
 from .apps import PROCESS_STARTED_AT
 from .sync import is_synced_account, mark_synced, sync_status, synced_accounts
-from . import founder, owner_links, transfers
+from . import founder, import_reminders, owner_links, transfers
 from .services import (
     create_document,
     create_entry,
@@ -99,7 +100,7 @@ For partnership tax work, ownership percentages over time come from list_owner_i
 
 Founder-borne expenses are business expenses an owner paid personally and agreed not to be reimbursed for. They are NOT company expenses: never add them to company totals, financial statements, or the company's tax return, and never book them with create_journal_entry or import_transactions. They support each owner's personal return (unreimbursed partnership expenses), and a timely entry is the owner's evidence, so log them promptly. Use log_founder_expense with dry_run=true first, show the user the preview (deadline, timely or late, warnings), and log with dry_run=false only after they approve; for possible_duplicate, ask before passing confirm_duplicate=true. update_founder_expense, withdraw_founder_expense (confirm first; it cannot be undone), and attach_founder_expense_receipt change entries; list_founder_expenses, founder_expense_summary, get_founder_expense_settings, and get_founder_expense_receipt read them. The logging window settings are changed in the web app only.
 
-Before relying on totals, call account_sync_status to see when each bank and card account was last synced and how its book balance compares with the latest statement, and say how current the books are. server_info reports which LiteBooks build you are connected to and which tools it offers.
+Before relying on totals, call account_sync_status to see when each bank and card account was last synced and how its book balance compares with the latest statement, and say how current the books are. list_import_reminders says which accounts are due or overdue for a statement import and from what date to download each one. When the user says when an account's statement comes out, set it with set_import_reminder (monthly on the day after the statement closes, or every N days); confirm the schedule with them first. server_info reports which LiteBooks build you are connected to and which tools it offers.
 
 Amounts are decimal strings with two places. Dates are ISO 8601 (YYYY-MM-DD). Months that are closed in LiteBooks reject postings; call list_periods to see which are closed. To trace who changed a record and when, use search_audit_log.
 """
@@ -1811,7 +1812,7 @@ def server_info(user, args):
 
 @tool(
     "account_sync_status",
-    "How current and how accurate each bank and credit card account is: last_synced_at (when an import last completed, even one with no new rows; null if never), the latest posted transaction date, the book balance, the latest statement balance entered in the web app, the book balance on that statement's end date, and difference_vs_statement (book minus statement; null when no statement has been entered). Balances are signed toward the account's normal side, so a card balance is the amount owed. Check this before relying on totals.",
+    "How current and how accurate each bank and credit card account is: last_synced_at (when an import last completed, even one with no new rows; null if never), the latest posted transaction date, the book balance, the latest statement balance entered in the web app, the book balance on that statement's end date, and difference_vs_statement (book minus statement; null when no statement has been entered), reminder_status (ok, due, or overdue, as list_import_reminders reports it; null when import reminders are off for the account), and suggested_start_date (the day after the latest transaction: start the next statement download there). Balances are signed toward the account's normal side, so a card balance is the amount owed. Check this before relying on totals.",
     {"account_id": {"type": "integer", "description": "Only this bank or credit card account."}},
 )
 def account_sync_status(user, args):
@@ -1823,6 +1824,67 @@ def account_sync_status(user, args):
     else:
         accounts = synced_accounts()
     return {"accounts": [sync_status(account) for account in accounts]}
+
+
+@tool(
+    "list_import_reminders",
+    "Which bank, cash, and credit card accounts are due for a statement import, per each account's reminder schedule (set_import_reminder or the web app). "
+    "status: ok, due (the expected statement date has arrived and no import has completed since), or overdue (still due grace_days later). due_date is the expected statement date: the missed one when due, the next one when ok. "
+    "suggested_start_date is the day after the latest imported transaction: download the statement from that date, since starting earlier can duplicate rows that have no bank reference. "
+    "Accounts with reminders turned off are left out. Nothing is changed.",
+    {"as_of": {"type": "string", "description": "YYYY-MM-DD. Defaults to today in the app's time zone."}},
+)
+def list_import_reminders(user, args):
+    as_of = parse_date(args["as_of"], "as_of") if args.get("as_of") else import_reminders.today_local()
+    return {"as_of": as_of.isoformat(), "accounts": [import_reminders.reminder_json(item) for item in import_reminders.all_reminders(as_of)]}
+
+
+@tool(
+    "set_import_reminder",
+    "Set when a bank, cash, or credit card account's next statement is expected, so LiteBooks shows it as due on the dashboard and in list_import_reminders. "
+    "schedule monthly: due on day_of_month each month (31 means the last day of shorter months); use the day after the statement closes. schedule every_n_days: due every_days after the last completed import. "
+    "grace_days is how long it stays due before showing as overdue. reminder_enabled=false turns reminders off for the account. Only the fields you pass change. "
+    "Returns the saved schedule and the account's reminder status now. Confirm the schedule with the user before setting it.",
+    {
+        "account_id": {"type": "integer", "description": "A bank, cash, or credit card account."},
+        "schedule": {"type": "string", "enum": ImportReminder.Schedule.values},
+        "day_of_month": {"type": "integer", "minimum": 1, "maximum": 31, "description": "For schedule monthly."},
+        "every_days": {"type": "integer", "minimum": 1, "maximum": ImportReminder.MAX_EVERY_DAYS, "description": "For schedule every_n_days."},
+        "grace_days": {"type": "integer", "minimum": 0, "maximum": ImportReminder.MAX_GRACE_DAYS},
+        "reminder_enabled": {"type": "boolean"},
+    },
+    required=("account_id",),
+    minimum_role=UserProfile.Role.BOOKKEEPER,
+    read_only=False,
+)
+def set_import_reminder(user, args):
+    account = get_account(required(args, "account_id"))
+    if account.subtype not in import_reminders.REMINDER_SUBTYPES:
+        raise ToolError(f"{account} is not a bank, cash, or credit card account. Call list_accounts and pick one with subtype bank, cash, or credit_card.")
+    current = import_reminders.settings_for(account)
+    before = import_reminders.audit_snapshot(current) if current.pk else None
+    schedule = args.get("schedule", current.schedule)
+    if schedule == ImportReminder.Schedule.MONTHLY and args.get("day_of_month") is None and not current.day_of_month:
+        raise ToolError("day_of_month is required for a monthly schedule.")
+    data = {
+        "reminder_enabled": args.get("reminder_enabled", current.reminder_enabled),
+        "schedule": schedule,
+        "day_of_month": args.get("day_of_month", current.day_of_month),
+        "every_days": args.get("every_days", current.every_days or ImportReminder.DEFAULT_EVERY_DAYS),
+        "grace_days": args.get("grace_days", current.grace_days),
+    }
+    reminder = import_reminders.save_settings(account=account, data=data, user=user)
+    record_audit(user, "updated" if before else "created", reminder, before=before, after=import_reminders.audit_snapshot(reminder))
+    item = import_reminders.evaluate(account, reminder=reminder)
+    return {
+        "account": account_ref(account),
+        "reminder_enabled": reminder.reminder_enabled,
+        "schedule": reminder.schedule,
+        "day_of_month": reminder.day_of_month if reminder.schedule == ImportReminder.Schedule.MONTHLY else None,
+        "every_days": reminder.every_days if reminder.schedule == ImportReminder.Schedule.EVERY_N_DAYS else None,
+        "grace_days": reminder.grace_days,
+        "current": import_reminders.reminder_json(item) if item else None,
+    }
 
 
 # -- Founder-borne expenses -------------------------------------------------------

@@ -48,6 +48,7 @@ export function AccountDetail() {
         {data.sync && <SyncPanel key={account.id} accountId={account.id} isCard={account.subtype === "credit_card"} initial={data.sync} canEdit={session.permissions.edit_books} />}
       </Stack>
       {account.subtype === "credit_card" && <ReminderPanel key={`reminder-${account.id}`} accountId={account.id} initial={data.reminder} canEdit={session.permissions.edit_books} isAdmin={session.permissions.administer} />}
+      {data.import_reminder && <ImportReminderPanel key={`import-reminder-${account.id}`} accountId={account.id} initial={data.import_reminder} canEdit={session.permissions.edit_books} />}
       <Typography variant="h2" sx={{ mb: 1.5 }}>Account ledger</Typography>
       <DataTable rows={data.ledger} emptyTitle="No posted activity" columns={[
         { key: "date", label: "Date", render: (row) => formatDate(row.date) },
@@ -149,6 +150,52 @@ function ReminderPanel({ accountId, initial, canEdit, isAdmin }) {
       </Box>}
       {reminder?.recent?.length > 0 && <><Divider sx={{ my: 2 }} /><Typography variant="subtitle2" sx={{ mb: 0.5 }}>Recent deliveries</Typography>
         {reminder.recent.map((item) => <Typography key={item.id} variant="body2" color={item.status === "failed" ? "error" : "text.secondary"}>{formatDateTime(item.at)} · {item.channel} · {item.status_label} for the {formatDate(item.due_date)} due date{item.error && item.status === "failed" ? ` — ${item.error}` : ""}</Typography>)}</>}
+    </CardContent></Card>
+  );
+}
+
+const IMPORT_STATUS = { ok: ["Up to date", "success"], due: ["Import due", "warning"], overdue: ["Import overdue", "error"] };
+
+function ImportReminderPanel({ accountId, initial, canEdit }) {
+  const { notify } = useApp();
+  const [reminder, setReminder] = useState(initial);
+  const fromReminder = (item) => ({ reminder_enabled: item.reminder_enabled, schedule: item.schedule, day_of_month: item.day_of_month ?? "", every_days: item.every_days ?? 30, grace_days: item.grace_days });
+  const [values, setValues] = useState(fromReminder(initial));
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const submit = async (event) => {
+    event.preventDefault(); setSaving(true); setErrors({});
+    try { const response = await api(`/api/accounts/${accountId}/import-reminder/`, { method: "POST", body: values }); setReminder(response.import_reminder); setValues(fromReminder(response.import_reminder)); notify("Import reminder saved."); }
+    catch (failure) { setErrors({ ...(failure.fields || {}), __all__: failure.message }); }
+    finally { setSaving(false); }
+  };
+  const current = reminder.current;
+  const [statusLabel, statusColor] = IMPORT_STATUS[current?.status] || ["Off", "default"];
+  const monthly = values.schedule === "monthly";
+  return (
+    <Card variant="outlined" sx={{ mb: 3 }}><CardContent>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 0.5 }}><Typography variant="h2">Import reminders</Typography><Chip size="small" color={statusColor} variant={current?.status === "ok" ? "outlined" : "filled"} label={statusLabel} /></Stack>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Set when this account's next statement is expected. When it arrives and hasn't been imported, the account shows on the dashboard under Statements to import. Any completed import clears it.</Typography>
+      {current && <Typography variant="body2" sx={{ mb: 2 }}>
+        {current.due_date ? `${current.status === "ok" ? "Next statement expected" : "Statement expected"} ${formatDate(current.due_date)}.` : "Never imported, so it's due now."}
+        {current.status !== "ok" && current.suggested_start_date && ` Download from ${formatDate(current.suggested_start_date)}.`}
+      </Typography>}
+      {canEdit && <Box component="form" onSubmit={submit}>
+        {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2 }}>
+          <TextField select size="small" label="Schedule" value={values.schedule} onChange={(event) => setValues({ ...values, schedule: event.target.value })}>
+            <MenuItem value="monthly">Monthly</MenuItem><MenuItem value="every_n_days">Every N days</MenuItem>
+          </TextField>
+          {monthly
+            ? <TextField size="small" required type="number" label="Day of month" value={values.day_of_month} onChange={(event) => setValues({ ...values, day_of_month: event.target.value })} slotProps={{ htmlInput: { min: 1, max: 31 } }} error={Boolean(fieldError(errors, "day_of_month"))} helperText={fieldError(errors, "day_of_month") || "Usually the day after the statement closes. 31 means the last day."} />
+            : <TextField size="small" required type="number" label="Days since last import" value={values.every_days} onChange={(event) => setValues({ ...values, every_days: event.target.value })} slotProps={{ htmlInput: { min: 1, max: 365 } }} error={Boolean(fieldError(errors, "every_days"))} helperText={fieldError(errors, "every_days")} />}
+          <TextField size="small" required type="number" label="Grace days" value={values.grace_days} onChange={(event) => setValues({ ...values, grace_days: event.target.value })} slotProps={{ htmlInput: { min: 0, max: 60 } }} error={Boolean(fieldError(errors, "grace_days"))} helperText={fieldError(errors, "grace_days") || "Before it shows as overdue"} />
+        </Box>
+        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mt: 2 }}>
+          <FormControlLabel control={<Switch checked={values.reminder_enabled} onChange={(event) => setValues({ ...values, reminder_enabled: event.target.checked })} />} label="Remind me to import" />
+          <Button type="submit" variant="contained" disabled={saving}>{saving ? "Saving…" : "Save reminder"}</Button>
+        </Stack>
+      </Box>}
     </CardContent></Card>
   );
 }

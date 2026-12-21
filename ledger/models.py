@@ -758,6 +758,41 @@ class ReminderSchedulerState(models.Model):
         super().save(*args, **kwargs)
 
 
+# -- Statement import reminders ----------------------------------------------
+#
+# When a bank, cash, or credit card account's next statement is expected, so
+# the dashboard can say it is due to be imported.
+
+
+class ImportReminder(TimeStampedModel):
+    """When an account's statement should be imported.
+
+    An account without a row uses the defaults: on for bank and credit card
+    accounts, off for cash, every DEFAULT_EVERY_DAYS days since the last
+    import, with DEFAULT_GRACE_DAYS days before it counts as overdue.
+    """
+
+    class Schedule(models.TextChoices):
+        MONTHLY = "monthly", "Monthly on a day of the month"
+        EVERY_N_DAYS = "every_n_days", "Every N days since the last import"
+
+    DEFAULT_EVERY_DAYS = 30
+    DEFAULT_GRACE_DAYS = 3
+    MAX_EVERY_DAYS = 365
+    MAX_GRACE_DAYS = 60
+
+    account = models.OneToOneField(Account, on_delete=models.CASCADE, related_name="import_reminder")
+    reminder_enabled = models.BooleanField(default=True)
+    schedule = models.CharField(max_length=20, choices=Schedule.choices, default=Schedule.EVERY_N_DAYS)
+    day_of_month = models.PositiveSmallIntegerField(null=True, blank=True)
+    every_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    grace_days = models.PositiveSmallIntegerField(default=DEFAULT_GRACE_DAYS)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    def __str__(self):
+        return f"import reminder for {self.account}"
+
+
 # -- Founder-borne expenses ----------------------------------------------------
 #
 # Business expenses an owner paid personally and agreed to bear without

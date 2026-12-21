@@ -21,7 +21,7 @@ from .partnership import capital_account_rollforward, delete_interest, end_inter
 from .permissions import ROLE_LEVEL, user_role
 from .reporting import account_rows, aging, balance_sheet, income_statement, owner_balances, trial_balance
 from .services import can_delete_entry, can_edit_document, create_document, create_entry, create_owner_activity, create_payment, delete_entry, record_audit, restore_entry, update_document, update_entry, update_owner_activity
-from . import founder, owner_links, reminders, transfers, updates
+from . import founder, import_reminders, owner_links, reminders, transfers, updates
 from .sync import is_synced_account, record_statement_balance, sync_status
 
 
@@ -328,6 +328,7 @@ def dashboard_api(request):
     return JsonResponse({
         "metrics": {"cash": money(cash), "receivables": money(sum((item.balance_due for item in invoices), Decimal("0.00"))), "payables": money(sum((item.balance_due for item in bills), Decimal("0.00"))), "net_income": money(pnl["net_income"])},
         "recent_entries": [entry_json(item) for item in recent],
+        "import_reminders": [import_reminders.reminder_json(item) for item in import_reminders.all_reminders(include_ok=False)],
     })
 
 
@@ -457,6 +458,8 @@ def account_api(request, pk):
         if account.subtype == Account.Subtype.CREDIT_CARD:
             reminder = CardReminder.objects.filter(account=account).first()
             payload["reminder"] = reminders.card_reminder_json(reminder) if reminder else None
+        if account.subtype in import_reminders.REMINDER_SUBTYPES:
+            payload["import_reminder"] = import_reminders.settings_json(import_reminders.settings_for(account))
         return JsonResponse(payload)
     if ROLE_LEVEL[user_role(request.user)] < ROLE_LEVEL[UserProfile.Role.ADMIN]:
         return JsonResponse({"error": "Administrator access is required."}, status=403)
@@ -1194,6 +1197,26 @@ def account_reminder_api(request, pk):
         reminder = reminders.save_card_reminder(account=account, data=request_data(request), user=request.user)
         record_audit(request.user, "updated" if before else "created", reminder, before=before, after=reminder_audit(reminder))
     return JsonResponse({"reminder": reminders.card_reminder_json(reminder) if reminder else None, "scheduler": reminders.scheduler_json()})
+
+
+# -- Statement import reminders ----------------------------------------------------
+
+
+@api_view(methods=("GET", "POST"), minimum_role=UserProfile.Role.BOOKKEEPER)
+def account_import_reminder_api(request, pk):
+    account = get_object_or_404(Account, pk=pk)
+    reminder = import_reminders.settings_for(account)
+    if request.method == "POST":
+        before = import_reminders.audit_snapshot(reminder) if reminder.pk else None
+        reminder = import_reminders.save_settings(account=account, data=request_data(request), user=request.user)
+        record_audit(request.user, "updated" if before else "created", reminder, before=before, after=import_reminders.audit_snapshot(reminder))
+    return JsonResponse({"import_reminder": import_reminders.settings_json(reminder)})
+
+
+@api_view()
+def import_reminders_api(request):
+    items = import_reminders.all_reminders(include_ok=request.GET.get("all") in ("1", "true"))
+    return JsonResponse({"as_of": import_reminders.today_local().isoformat(), "reminders": [import_reminders.reminder_json(item) for item in items]})
 
 
 @api_view(methods=("GET", "POST"))
