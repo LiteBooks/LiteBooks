@@ -35,6 +35,21 @@ def tag_for(sha):
     return f"sha-{short_sha(sha)}"
 
 
+def following_releases():
+    return settings.LITEBOOKS_UPDATE_CHANNEL != "branch"
+
+
+def version_from_tag(tag_name):
+    """"v0.3.0" -> "0.3.0", the image tag the release workflow publishes."""
+    return tag_name[1:] if tag_name[:1] in ("v", "V") else tag_name
+
+
+def target_tag(state):
+    if following_releases() and state.latest_version:
+        return state.latest_version
+    return tag_for(state.latest_sha)
+
+
 def state_dir():
     return settings.LITEBOOKS_UPDATE_STATE_DIR
 
@@ -76,12 +91,12 @@ def _parse_github_time(value):
         return None
 
 
-def image_published(sha):
-    """Has CI finished pushing the image for this commit?
+def image_published(tag):
+    """Has CI finished pushing the image with this tag?
 
     Without this guard the update button is offered during the few minutes
-    between a push landing on main and the workflow publishing its image, and
-    the sidecar would fail on `docker pull`.
+    between a release (or a push to main) and the workflow publishing its
+    image, and the sidecar would fail on `docker pull`.
     """
     image = settings.LITEBOOKS_UPDATE_IMAGE
     if "/" not in image:
@@ -93,7 +108,7 @@ def image_published(sha):
             headers={"Accept": "application/json"},
         ).get("token", "")
         manifest_request = Request(
-            f"{GHCR_HOST}/v2/{repository}/manifests/{tag_for(sha)}",
+            f"{GHCR_HOST}/v2/{repository}/manifests/{tag}",
             method="HEAD",
             headers={
                 "Authorization": f"Bearer {token}",
@@ -126,16 +141,16 @@ def check_github(force=False):
         return state
 
     repo = settings.LITEBOOKS_UPDATE_REPO
-    branch = settings.LITEBOOKS_UPDATE_BRANCH
     running_sha = settings.LITEBOOKS_GIT_SHA
     state.last_checked_at = timezone.now()
 
     try:
-        head = _get_json(f"{GITHUB_API}/repos/{repo}/commits/{branch}")
-        state.latest_sha = head.get("sha", "")
-        commit = head.get("commit", {})
-        state.latest_message = (commit.get("message", "").splitlines() or [""])[0][:300]
-        state.latest_committed_at = _parse_github_time(commit.get("committer", {}).get("date"))
+        if following_releases():
+            if not _read_latest_release(state, repo):
+                state.save()
+                return state
+        else:
+            _read_branch_head(state, repo, settings.LITEBOOKS_UPDATE_BRANCH)
         state.check_error = ""
     except (HTTPError, URLError, OSError, ValueError, KeyError) as error:
         state.check_error = f"Could not reach GitHub: {error}"[:300]
@@ -163,9 +178,53 @@ def check_github(force=False):
             state.commits_behind = 1
             state.commit_log = []
 
-    state.image_available = bool(state.latest_sha) and image_published(state.latest_sha)
+    state.image_available = bool(state.latest_sha) and image_published(target_tag(state))
     state.save()
     return state
+
+
+def _read_branch_head(state, repo, branch):
+    head = _get_json(f"{GITHUB_API}/repos/{repo}/commits/{branch}")
+    state.latest_sha = head.get("sha", "")
+    commit = head.get("commit", {})
+    state.latest_message = (commit.get("message", "").splitlines() or [""])[0][:300]
+    state.latest_committed_at = _parse_github_time(commit.get("committer", {}).get("date"))
+    state.latest_version = ""
+    state.latest_release_url = ""
+    state.latest_release_notes = ""
+
+
+def _read_latest_release(state, repo):
+    """Record the latest published release. False when none has been published yet.
+
+    GitHub's "latest" release skips drafts and pre-releases, so only a release
+    deliberately published as final is ever offered.
+    """
+    try:
+        release = _get_json(f"{GITHUB_API}/repos/{repo}/releases/latest")
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        state.latest_sha = ""
+        state.latest_message = ""
+        state.latest_committed_at = None
+        state.latest_version = ""
+        state.latest_release_url = ""
+        state.latest_release_notes = ""
+        state.commits_behind = 0
+        state.commit_log = []
+        state.image_available = False
+        state.check_error = ""
+        return False
+    tag_name = release["tag_name"]
+    commit = _get_json(f"{GITHUB_API}/repos/{repo}/commits/{tag_name}")
+    state.latest_sha = commit.get("sha", "")
+    state.latest_version = version_from_tag(tag_name)[:40]
+    state.latest_message = (release.get("name") or tag_name)[:300]
+    state.latest_committed_at = _parse_github_time(release.get("published_at"))
+    state.latest_release_url = (release.get("html_url") or "")[:300]
+    state.latest_release_notes = release.get("body") or ""
+    return True
 
 
 def update_available(state=None):
@@ -213,7 +272,7 @@ def request_update(user, target_sha):
         requested_by=user,
         from_sha=settings.LITEBOOKS_GIT_SHA,
         to_sha=target_sha,
-        to_tag=tag_for(target_sha),
+        to_tag=target_tag(state),
         status=SystemUpdateRun.Status.PENDING,
         step="queued",
     )
@@ -288,6 +347,10 @@ def state_json(state):
         "enabled": settings.LITEBOOKS_UPDATES_ENABLED,
         "repo": settings.LITEBOOKS_UPDATE_REPO,
         "branch": settings.LITEBOOKS_UPDATE_BRANCH,
+        "channel": "releases" if following_releases() else "branch",
+        "latest_version": state.latest_version,
+        "latest_release_url": state.latest_release_url,
+        "latest_release_notes": state.latest_release_notes,
         "last_checked_at": state.last_checked_at.isoformat() if state.last_checked_at else None,
         "check_error": state.check_error,
         "latest_sha": state.latest_sha,

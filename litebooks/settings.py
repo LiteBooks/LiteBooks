@@ -96,12 +96,15 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-LITEBOOKS_VERSION = "0.2.0"
+LITEBOOKS_VERSION = "0.3.0"
 LITEBOOKS_GIT_SHA = os.environ.get("LITEBOOKS_GIT_SHA", "unknown")
 LITEBOOKS_BUILD_TIME = os.environ.get("LITEBOOKS_BUILD_TIME", "unknown")
 LITEBOOKS_UPDATES_ENABLED = os.environ.get("LITEBOOKS_UPDATES_ENABLED", "true").lower() == "true"
 LITEBOOKS_UPDATE_REPO = os.environ.get("LITEBOOKS_UPDATE_REPO", "LiteBooks/LiteBooks")
 LITEBOOKS_UPDATE_BRANCH = os.environ.get("LITEBOOKS_UPDATE_BRANCH", "main")
+# "releases": offer only the latest published GitHub release (the default).
+# "branch": offer every commit on LITEBOOKS_UPDATE_BRANCH, as before releases existed.
+LITEBOOKS_UPDATE_CHANNEL = os.environ.get("LITEBOOKS_UPDATE_CHANNEL", "releases").strip().lower()
 LITEBOOKS_UPDATE_IMAGE = os.environ.get("LITEBOOKS_UPDATE_IMAGE", "ghcr.io/litebooks/litebooks")
 LITEBOOKS_UPDATE_CHECK_INTERVAL = int(os.environ.get("LITEBOOKS_UPDATE_CHECK_INTERVAL", "86400"))
 LITEBOOKS_UPDATE_STATE_DIR = os.environ.get("LITEBOOKS_UPDATE_STATE_DIR", "/state")

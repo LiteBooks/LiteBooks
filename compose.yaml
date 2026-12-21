@@ -17,7 +17,7 @@ services:
       retries: 10
 
   web:
-    image: ${LITEBOOKS_UPDATE_IMAGE:-ghcr.io/litebooks/litebooks}:${LITEBOOKS_TAG:-main}
+    image: ${LITEBOOKS_UPDATE_IMAGE:-ghcr.io/litebooks/litebooks}:${LITEBOOKS_TAG:-latest}
     restart: unless-stopped
     environment:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}
@@ -38,6 +38,7 @@ services:
       LITEBOOKS_NOTIFICATION_ICON_URL: ${LITEBOOKS_NOTIFICATION_ICON_URL-https://raw.githubusercontent.com/LiteBooks/LiteBooks/main/static/brand/litebooks-512.png}
       LITEBOOKS_UPDATES_ENABLED: ${LITEBOOKS_UPDATES_ENABLED:-true}
       LITEBOOKS_UPDATE_REPO: ${LITEBOOKS_UPDATE_REPO:-LiteBooks/LiteBooks}
+      LITEBOOKS_UPDATE_CHANNEL: ${LITEBOOKS_UPDATE_CHANNEL:-releases}
       LITEBOOKS_UPDATE_BRANCH: ${LITEBOOKS_UPDATE_BRANCH:-main}
       LITEBOOKS_UPDATE_IMAGE: ${LITEBOOKS_UPDATE_IMAGE:-ghcr.io/litebooks/litebooks}
       LITEBOOKS_UPDATE_CHECK_INTERVAL: ${LITEBOOKS_UPDATE_CHECK_INTERVAL:-86400}
@@ -63,7 +64,7 @@ services:
   # service (and set LITEBOOKS_UPDATES_ENABLED=false) to disable UI updates --
   # the Docker socket below is root-equivalent on the host.
   updater:
-    image: ghcr.io/litebooks/litebooks-updater:${LITEBOOKS_UPDATER_TAG:-main}
+    image: ghcr.io/litebooks/litebooks-updater:${LITEBOOKS_UPDATER_TAG:-latest}
     restart: unless-stopped
     environment:
       LITEBOOKS_COMPOSE_PROJECT: litebooks

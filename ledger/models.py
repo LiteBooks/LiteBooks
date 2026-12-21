@@ -465,6 +465,11 @@ class SystemUpdateState(models.Model):
     commit_log = models.JSONField(default=list, blank=True)
     image_available = models.BooleanField(default=False)
     dismissed_sha = models.CharField(max_length=40, blank=True)
+    # Set when following releases: the release's version ("0.3.0"), which is
+    # also the image tag to install, and where its notes are published.
+    latest_version = models.CharField(max_length=40, blank=True)
+    latest_release_url = models.URLField(max_length=300, blank=True)
+    latest_release_notes = models.TextField(blank=True)
 
     class Meta:
         verbose_name = "system update state"

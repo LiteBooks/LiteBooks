@@ -176,11 +176,12 @@ You can also ask your AI assistant to set it, for example "the Sample Card state
 
 LiteBooks updates itself from the web interface. Sign in as an owner and open
 **Settings -> Software update**. The page shows the version you are running, whether
-`main` has moved ahead, and the list of commits you would be installing. Press
+a newer [release](https://github.com/LiteBooks/LiteBooks/releases) has been published,
+a link to its release notes, and the list of changes you would be installing. Press
 **Update now** and LiteBooks will:
 
 1. Take a full database backup into the `update_state` volume.
-2. Pull the published image for that commit from GHCR.
+2. Pull that release's image from GHCR.
 3. Restart the web container, which applies database migrations on start.
 4. Verify that the new build is actually serving before reporting success.
 
@@ -189,6 +190,11 @@ page and can check for updates; only an owner can install one.
 
 LiteBooks checks GitHub at most once a day, during a page load. **Check for updates**
 forces a check immediately.
+
+Only published releases are offered, never drafts, pre-releases, or unreleased commits
+on `main`. An install that is already newer than the latest release (for example, one
+running a build of `main`) is not offered an older version. To follow every commit on
+`main` instead, set `LITEBOOKS_UPDATE_CHANNEL=branch` and `LITEBOOKS_TAG=main` in `.env`.
 
 ### How the update actually runs
 
@@ -212,7 +218,7 @@ application and the schema out of step.
 
 The failure report names the pre-update backup. Restore it with the commands in
 [Restore a backup](#restore-a-backup), then set `LITEBOOKS_TAG` in `.env` back to the
-previous `sha-...` value and run `docker compose up -d web`.
+previous version (for example `0.3.0`) and run `docker compose up -d web`.
 
 ### Updating from the command line
 
@@ -221,7 +227,9 @@ docker compose pull
 docker compose up -d
 ```
 
-To run a specific build, set `LITEBOOKS_TAG=sha-abc1234` in `.env` first. To build from
+`LITEBOOKS_TAG=latest` follows the newest release. To stay on a specific release, set
+`LITEBOOKS_TAG=0.3.0` in `.env` first; `0.3` follows that release's patch updates, and
+`sha-abc1234` runs any single commit published from `main`. To build from
 your own checkout instead of the published image:
 
 ```bash

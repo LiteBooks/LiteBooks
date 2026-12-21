@@ -1,7 +1,9 @@
 import json
 import tempfile
 from datetime import timedelta
+from io import BytesIO
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -41,6 +43,7 @@ class UpdateCheckTests(TestCase):
             "LITEBOOKS_UPDATES_ENABLED": True,
             "LITEBOOKS_UPDATE_STATE_DIR": self.state_dir,
             "LITEBOOKS_UPDATE_CHECK_INTERVAL": 86400,
+            "LITEBOOKS_UPDATE_CHANNEL": "branch",
         }
         defaults.update(extra)
         return override_settings(**defaults)
@@ -99,7 +102,7 @@ class UpdateCheckTests(TestCase):
         self.assertFalse(updates.update_available(state))
 
     def test_running_the_latest_sha_is_not_an_update(self):
-        with override_settings(LITEBOOKS_GIT_SHA=LATEST_SHA, LITEBOOKS_UPDATES_ENABLED=True, LITEBOOKS_UPDATE_STATE_DIR=self.state_dir), \
+        with override_settings(LITEBOOKS_GIT_SHA=LATEST_SHA, LITEBOOKS_UPDATES_ENABLED=True, LITEBOOKS_UPDATE_STATE_DIR=self.state_dir, LITEBOOKS_UPDATE_CHANNEL="branch"), \
              patch("ledger.updates._get_json", side_effect=[head_payload()]), \
              patch("ledger.updates.image_published", return_value=True):
             state = updates.check_github(force=True)
@@ -112,6 +115,85 @@ class UpdateCheckTests(TestCase):
             state = updates.check_github(force=True)
         fetch.assert_not_called()
         self.assertFalse(updates.update_available(state))
+
+
+def release_payload(tag="v0.3.0", name="LiteBooks 0.3.0"):
+    return {
+        "tag_name": tag, "name": name, "html_url": f"https://github.com/LiteBooks/LiteBooks/releases/tag/{tag}",
+        "body": "## What's changed\n- Statement import reminders", "published_at": "2026-12-22T18:00:00Z",
+    }
+
+
+def not_found():
+    return HTTPError("https://api.github.com/repos/LiteBooks/LiteBooks/releases/latest", 404, "Not Found", {}, BytesIO(b"{}"))
+
+
+class ReleaseChannelTests(TestCase):
+    """The default: installs are offered the latest published release, never a bare commit on main."""
+
+    def setUp(self):
+        self.state_dir = tempfile.mkdtemp()
+        self.override = override_settings(
+            LITEBOOKS_GIT_SHA=RUNNING_SHA, LITEBOOKS_UPDATES_ENABLED=True, LITEBOOKS_UPDATE_STATE_DIR=self.state_dir,
+            LITEBOOKS_UPDATE_CHECK_INTERVAL=86400, LITEBOOKS_UPDATE_CHANNEL="releases",
+        )
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+
+    def check(self, responses, published=True):
+        with patch("ledger.updates._get_json", side_effect=responses) as fetch, \
+             patch("ledger.updates.image_published", return_value=published) as image:
+            state = updates.check_github(force=True)
+        return state, fetch, image
+
+    def test_offers_the_latest_release_and_its_version_tag(self):
+        state, fetch, image = self.check([release_payload(), head_payload(), compare_payload(4)])
+        self.assertEqual(fetch.call_args_list[0].args[0], "https://api.github.com/repos/LiteBooks/LiteBooks/releases/latest")
+        self.assertEqual(fetch.call_args_list[1].args[0], "https://api.github.com/repos/LiteBooks/LiteBooks/commits/v0.3.0")
+        self.assertEqual((state.latest_sha, state.latest_version, state.latest_message), (LATEST_SHA, "0.3.0", "LiteBooks 0.3.0"))
+        self.assertIn("Statement import reminders", state.latest_release_notes)
+        self.assertEqual(state.commits_behind, 4)
+        image.assert_called_once_with("0.3.0")
+        self.assertTrue(updates.update_available(state))
+        payload = updates.state_json(state)
+        self.assertEqual((payload["channel"], payload["latest_version"]), ("releases", "0.3.0"))
+
+    def test_installing_a_release_pulls_its_version_tag(self):
+        state, _, _ = self.check([release_payload(), head_payload(), compare_payload(4)])
+        user = get_user_model().objects.create_user("sample-owner")
+        run = updates.request_update(user, state.latest_sha)
+        self.assertEqual(run.to_tag, "0.3.0")
+        with open(updates.request_path()) as stream:
+            self.assertEqual(json.load(stream)["target_tag"], "0.3.0")
+
+    def test_no_release_yet_means_no_update_and_no_error(self):
+        state, fetch, _ = self.check(not_found())
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual((state.latest_sha, state.latest_version, state.check_error), ("", "", ""))
+        self.assertFalse(updates.update_available(state))
+
+    def test_an_install_newer_than_the_release_is_not_offered_a_downgrade(self):
+        state, _, _ = self.check([release_payload(), head_payload(), {"ahead_by": 0, "behind_by": 7, "commits": []}])
+        self.assertEqual(state.commits_behind, 0)
+        self.assertFalse(updates.update_available(state))
+
+    def test_running_the_release_already_is_up_to_date(self):
+        with override_settings(LITEBOOKS_GIT_SHA=LATEST_SHA):
+            state, fetch, _ = self.check([release_payload(), head_payload()])
+        self.assertEqual(fetch.call_count, 2)
+        self.assertFalse(updates.update_available(state))
+
+    def test_release_without_its_image_yet_is_not_offered(self):
+        state, _, _ = self.check([release_payload(), head_payload(), compare_payload(1)], published=False)
+        self.assertFalse(updates.update_available(state))
+
+    def test_github_errors_other_than_404_are_reported(self):
+        error = HTTPError("https://api.github.com/", 403, "rate limited", {}, BytesIO(b"{}"))
+        state, _, _ = self.check(error)
+        self.assertIn("Could not reach GitHub", state.check_error)
+
+    def test_version_tags(self):
+        self.assertEqual([updates.version_from_tag(tag) for tag in ("v1.2.3", "V1.2.3", "1.2.3")], ["1.2.3"] * 3)
 
 
 class UpdateRequestTests(TestCase):
