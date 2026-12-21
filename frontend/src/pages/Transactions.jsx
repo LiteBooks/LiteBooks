@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeftRight, History, MoreHorizontal, Paperclip, Pencil, Plus, RotateCcw, Rows3, Trash2, X } from "lucide-react";
+import { ArrowLeftRight, History, Paperclip, Pencil, Plus, RotateCcw, Rows3, Trash2, X } from "lucide-react";
 import { api, formDataFrom } from "../api";
 import { ErrorState, fieldError, formatDate, formatDateTime, formatMoney, LoadingState, localToday, Money, useApiData } from "../components/Common";
 import { useApp } from "../context";
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { easeOut } from "@/lib/motion";
 import {
   Badge, Button, Callout, Card, CardContent, CardHeader, Combobox, ConfirmDialog, DataTable, DatePicker,
-  DescriptionList, EmptyState, Field, FooterCell, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Page,
+  DescriptionList, EmptyState, Field, FooterCell, Input, MenuItem, MenuSeparator, Page,
   SearchInput, Section, Select, Textarea, Toolbar, Tooltip,
 } from "@/components/ui";
 
@@ -20,27 +20,33 @@ function accountOptions(accounts) {
   return accounts.map((item) => ({ value: String(item.id), label: `${item.code} · ${item.name}`, group: item.type_label }));
 }
 
-function DeleteDialog({ entry, onClose, onDeleted }) {
+/** Deletes one entry, or several selected entries with one shared reason. */
+function DeleteDialog({ entries, onClose, onDeleted }) {
   const { refreshOptions, notify } = useApp();
   const [reason, setReason] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const many = entries.length > 1;
   const remove = async () => {
     setDeleting(true);
+    let done = 0;
     try {
-      await api(`/api/transactions/${entry.id}/`, { method: "DELETE", body: { reason } });
-      await refreshOptions();
-      notify(`Transaction ${entry.number} deleted.`);
+      for (const entry of entries) { await api(`/api/transactions/${entry.id}/`, { method: "DELETE", body: { reason } }); done += 1; }
+      notify(many ? `${done} transactions deleted.` : `Transaction ${entries[0].number} deleted.`);
       onClose();
-      await onDeleted();
-    } catch (error) { notify(error.message, "error"); } finally { setDeleting(false); }
+    } catch (error) {
+      notify(done ? `${done} deleted, then: ${error.message}` : error.message, "error");
+    } finally {
+      setDeleting(false);
+      if (done) { await refreshOptions(); await onDeleted(); }
+    }
   };
   return (
     <ConfirmDialog
-      open={Boolean(entry)}
+      open
       onOpenChange={(open) => !open && onClose()}
-      title={`Delete ${entry?.number}?`}
-      description="It stops counting towards every balance and report. The entry stays in the change history and can be restored."
-      confirmLabel="Delete transaction"
+      title={many ? `Delete ${entries.length} transactions?` : `Delete ${entries[0].number}?`}
+      description={`${many ? "They stop" : "It stops"} counting towards every balance and report. ${many ? "The entries stay" : "The entry stays"} in the change history and can be restored.`}
+      confirmLabel={many ? `Delete ${entries.length} transactions` : "Delete transaction"}
       loading={deleting}
       onConfirm={remove}
     >
@@ -51,21 +57,17 @@ function DeleteDialog({ entry, onClose, onDeleted }) {
   );
 }
 
-function RowActions({ row, onDelete }) {
-  const navigate = useNavigate();
-  if (!row.can_edit && !row.can_delete) return null;
-  return (
-    <Menu>
-      <MenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${row.number}`}><MoreHorizontal /></Button>
-      </MenuTrigger>
-      <MenuContent>
-        {row.can_edit && <MenuItem icon={Pencil} onSelect={() => navigate(row.edit_url)}>{row.source === "general" ? "Edit transaction" : `Edit ${row.source_label.toLowerCase()}`}</MenuItem>}
-        {row.can_edit && row.can_delete && <MenuSeparator />}
-        {row.can_delete && <MenuItem icon={Trash2} tone="danger" onSelect={() => onDelete(row)}>Delete</MenuItem>}
-      </MenuContent>
-    </Menu>
-  );
+/** Restores deleted entries, one request each. */
+async function restoreEntries(entries, { notify, refreshOptions }) {
+  let done = 0;
+  try {
+    for (const entry of entries) { await api(`/api/transactions/${entry.id}/restore/`, { method: "POST" }); done += 1; }
+    notify(entries.length > 1 ? `${done} transactions restored.` : `Transaction ${entries[0].number} restored.`);
+  } catch (error) {
+    notify(done ? `${done} restored, then: ${error.message}` : error.message, "error");
+  }
+  if (done) await refreshOptions();
+  return done;
 }
 
 function toQuery(filters) {
@@ -74,13 +76,16 @@ function toQuery(filters) {
 }
 
 export function TransactionsList() {
-  const { session, options } = useApp();
+  const app = useApp();
+  const { session, options } = app;
+  const navigate = useNavigate();
   const location = useLocation();
   const initial = useMemo(() => new URLSearchParams(location.search), []);
   const [filters, setFilters] = useState({ q: initial.get("q") || "", account: initial.get("account") || "", source: initial.get("source") || "", start: initial.get("start") || "", end: initial.get("end") || "", deleted: initial.get("deleted") || "" });
   const [query, setQuery] = useState(location.search);
   const { data, loading, error, reload } = useApiData(`/api/transactions/${query}`, [query]);
   const [confirm, setConfirm] = useState(null);
+  const restore = async (entries) => { if (await restoreEntries(entries, app)) await reload(); };
   // Filters apply as they change; typing in search waits for a pause.
   useEffect(() => {
     const value = toQuery(filters);
@@ -132,6 +137,25 @@ export function TransactionsList() {
           className={cn("transition-opacity", loading && "opacity-60")}
           rows={data.entries}
           rowHref={(row) => `/transactions/${row.id}/`}
+          rowLabel={(row) => row.number}
+          rowActions={canEdit ? (row) => (
+            <>
+              {row.can_edit && <MenuItem icon={Pencil} onSelect={() => navigate(row.edit_url)}>{row.source === "general" ? "Edit transaction" : `Edit ${row.source_label.toLowerCase()}`}</MenuItem>}
+              {row.is_deleted && <MenuItem icon={RotateCcw} onSelect={() => restore([row])}>Restore</MenuItem>}
+              {row.can_edit && row.can_delete && <MenuSeparator />}
+              {row.can_delete && <MenuItem icon={Trash2} tone="danger" onSelect={() => setConfirm([row])}>Delete</MenuItem>}
+            </>
+          ) : undefined}
+          batchActions={canEdit ? (rows) => {
+            const deletable = rows.filter((row) => row.can_delete);
+            const restorable = rows.filter((row) => row.is_deleted);
+            return (
+              <>
+                {restorable.length > 0 && <Button size="sm" variant="ghost" onClick={() => restore(restorable)}><RotateCcw />Restore{restorable.length !== rows.length ? ` ${restorable.length}` : ""}</Button>}
+                <Button size="sm" variant="danger-ghost" disabled={!deletable.length} onClick={() => setConfirm(deletable)}><Trash2 />Delete{deletable.length && deletable.length !== rows.length ? ` ${deletable.length}` : ""}</Button>
+              </>
+            );
+          } : undefined}
           empty={filtered
             ? <EmptyState icon={ArrowLeftRight} title="No matching transactions" description="Try a different search or clear the filters." action={<Button size="sm" onClick={() => setFilters(blankFilters)}>Clear filters</Button>} />
             : <EmptyState icon={ArrowLeftRight} title="No transactions yet" description="Record your first transaction or import a bank statement." action={canEdit && <Button asChild variant="primary" size="sm"><Link to="/transactions/new/">New transaction</Link></Button>} />}
@@ -162,11 +186,11 @@ export function TransactionsList() {
             },
             { key: "source", label: "Source", headerClassName: "hidden xl:table-cell", className: "hidden xl:table-cell whitespace-nowrap text-muted-foreground", render: (row) => row.source_label },
             { key: "total", label: "Amount", align: "right", render: (row) => <Money value={row.total} className={cn("font-medium", row.is_deleted && "text-subtle-foreground line-through")} /> },
-            ...(canEdit ? [{ key: "actions", label: <span className="sr-only">Actions</span>, align: "right", className: "w-12 py-1.5", render: (row) => <RowActions row={row} onDelete={setConfirm} /> }] : []),
+
           ]}
         />
       )}
-      {confirm && <DeleteDialog entry={confirm} onClose={() => setConfirm(null)} onDeleted={reload} />}
+      {confirm && <DeleteDialog entries={confirm} onClose={() => setConfirm(null)} onDeleted={reload} />}
     </Page>
   );
 }
@@ -280,7 +304,7 @@ export function TransactionDetail() {
           </Section>
         )}
       </div>
-      {confirm && <DeleteDialog entry={entry} onClose={() => setConfirm(false)} onDeleted={reload} />}
+      {confirm && <DeleteDialog entries={[entry]} onClose={() => setConfirm(false)} onDeleted={reload} />}
     </Page>
   );
 }

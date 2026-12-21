@@ -16,7 +16,7 @@ export function Field({ label, hint, error, required, className, children, optio
     ? cloneElement(children, { id: children.props.id || id, "aria-invalid": error ? true : undefined, "aria-describedby": describedBy, required: children.props.required ?? required })
     : children;
   return (
-    <div className={cn("grid gap-1.5", className)}>
+    <div className={cn("grid content-start gap-1.5", className)}>
       {label && (
         <Label htmlFor={children?.props?.id || id}>
           {label}

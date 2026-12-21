@@ -1,6 +1,6 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Download, FileUp, HandCoins, MoreHorizontal, Paperclip, Pencil, Plus, Trash2, Undo2 } from "lucide-react";
+import { Download, FileUp, HandCoins, Paperclip, Pencil, Plus, Trash2, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { ErrorState, fieldError, formatDate, formatMoney, LoadingState, Money, plural, useApiData } from "../components/Common";
 import { OwnerTabs } from "../components/SectionNav";
@@ -8,7 +8,7 @@ import { useApp } from "../context";
 import { cn } from "@/lib/utils";
 import {
   Badge, Button, buttonVariants, Callout, Card, CardContent, CardFooter, CardHeader, Combobox, DataTable, DatePicker, Dialog,
-  EmptyState, Field, Input, Label, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Page, Section, Select, Skeleton,
+  EmptyState, Field, Input, Label, MenuItem, MenuSeparator, Page, Section, Select, Skeleton,
   Switch, SwitchField, Textarea, Toolbar, Tooltip,
 } from "@/components/ui";
 
@@ -26,14 +26,16 @@ function queryString(params) {
   return text ? `?${text}` : "";
 }
 
-function Flags({ row }) {
+function Flags({ row, onAddReceipt }) {
   return (
     <div className="flex flex-wrap gap-1">
       {row.special_window_late
         ? <Tooltip content={`Paid in the special logging window and logged after its ${formatDate(row.deadline)} deadline.`}><Badge tone="warning" tabIndex={0}>Past window deadline</Badge></Tooltip>
         : row.late && <Tooltip content={`Logged ${row.days_to_log} days after payment, after the ${formatDate(row.deadline)} deadline.`}><Badge tone="warning" tabIndex={0}>Late</Badge></Tooltip>}
       {row.approval_reminder && <Tooltip content={row.approval_note}><Badge tone="info" tabIndex={0}>$250+ review</Badge></Tooltip>}
-      {!row.has_receipt && <Badge>No receipt</Badge>}
+      {!row.has_receipt && (onAddReceipt
+        ? <Tooltip content="Add a receipt"><button type="button" onClick={() => onAddReceipt(row)} className="rounded-full focus-visible:outline-2 focus-visible:outline-ring"><Badge className="cursor-pointer hover:bg-border"><Paperclip />No receipt</Badge></button></Tooltip>
+        : <Badge>No receipt</Badge>)}
     </div>
   );
 }
@@ -171,28 +173,39 @@ function EntryDialog({ entry, owners, categories, onClose, onSaved }) {
   );
 }
 
-function WithdrawDialog({ entry, onClose, onSaved }) {
+/** Withdraws one entry, or several selected entries with one shared reason. */
+function WithdrawDialog({ entries, onClose, onSaved }) {
   const { notify } = useApp();
   const formId = useId();
   const [reason, setReason] = useState("");
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  const [entry] = entries;
+  const many = entries.length > 1;
   const save = async (event) => {
     event.preventDefault(); setSaving(true); setErrors({});
-    try { await api(`/api/founder-expenses/${entry.id}/withdraw/`, { method: "POST", body: { reason } }); notify("Entry withdrawn."); onSaved(); }
-    catch (failure) { setErrors({ ...(failure.fields || {}), __all__: failure.message }); } finally { setSaving(false); }
+    let done = 0;
+    try {
+      for (const item of entries) { await api(`/api/founder-expenses/${item.id}/withdraw/`, { method: "POST", body: { reason } }); done += 1; }
+      notify(many ? `${plural(done, "entry", "entries")} withdrawn.` : "Entry withdrawn."); onSaved();
+    } catch (failure) {
+      setErrors({ ...(failure.fields || {}), __all__: done ? `${plural(done, "entry", "entries")} withdrawn, then: ${failure.message}` : failure.message });
+      if (done) onSaved(true);
+    } finally { setSaving(false); }
   };
   return (
     <Dialog
       open
       onOpenChange={(next) => !next && onClose()}
-      title="Withdraw this entry?"
-      description={`${entry.vendor}, ${formatMoney(entry.amount)} paid ${formatDate(entry.date_paid)}. It stays in the log with your reason but no longer counts toward totals. This can't be undone.`}
+      title={many ? `Withdraw ${plural(entries.length, "entry", "entries")}?` : "Withdraw this entry?"}
+      description={many
+        ? `They stay in the log with your reason but no longer count toward totals. This can't be undone.`
+        : `${entry.vendor}, ${formatMoney(entry.amount)} paid ${formatDate(entry.date_paid)}. It stays in the log with your reason but no longer counts toward totals. This can't be undone.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form={formId} variant="danger" loading={saving}>Withdraw</Button></>}
     >
       <form id={formId} onSubmit={save} className="grid gap-4">
         {errors.__all__ && <Callout tone="danger">{errors.__all__}</Callout>}
-        <Field label="Reason" error={fieldError(errors, "withdrawn_reason")}>
+        <Field label="Reason" hint={many ? "Recorded on each entry." : undefined} error={fieldError(errors, "withdrawn_reason")}>
           <Textarea required rows={2} value={reason} onChange={(event) => setReason(event.target.value)} />
         </Field>
       </form>
@@ -312,7 +325,7 @@ function WindowSettings({ settings, onSaved }) {
   );
 }
 
-function Summary({ year, ownerId }) {
+function Summary({ year, ownerId, onAddReceipt, uploading }) {
   const { data, loading, error } = useApiData(`/api/founder-expenses/summary/${queryString({ year, owner_id: ownerId })}`, [year, ownerId]);
   if (loading) return <div className="grid gap-4 md:grid-cols-2"><Skeleton className="h-40 rounded-xl" /><Skeleton className="hidden h-40 rounded-xl md:block" /></div>;
   if (error) return <ErrorState error={error} />;
@@ -351,7 +364,16 @@ function Summary({ year, ownerId }) {
             <div className="mt-auto border-t border-border bg-surface-2/40 px-5 py-3">
               <p className="text-[13px] font-medium">Missing receipts</p>
               <ul className="mt-1 space-y-0.5 text-[13px] text-muted-foreground">
-                {owner.missing_receipts.map((row) => <li key={row.id}>{formatDate(row.date_paid)} · {row.vendor} · <span className="num">{formatMoney(row.amount)}</span></li>)}
+                {owner.missing_receipts.map((row) => (
+                  <li key={row.id} className="flex min-h-7 items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate">{formatDate(row.date_paid)} · {row.vendor} · <span className="num">{formatMoney(row.amount)}</span></span>
+                    {onAddReceipt && (
+                      <Button variant="ghost" size="sm" className="-my-1 -mr-2 h-7 text-primary hover:text-primary" loading={uploading === row.id} onClick={() => onAddReceipt(row)} aria-label={`Add receipt for ${row.vendor} on ${formatDate(row.date_paid)}`}>
+                        <Paperclip />Add receipt
+                      </Button>
+                    )}
+                  </li>
+                ))}
               </ul>
             </div>
           )}
@@ -363,7 +385,7 @@ function Summary({ year, ownerId }) {
 }
 
 export default function FounderExpensesPage() {
-  const { session, options } = useApp();
+  const { session, options, notify } = useApp();
   const canEdit = session.permissions.edit_books;
   const thisYear = new Date().getFullYear();
   const [ownerId, setOwnerId] = useState("");
@@ -378,17 +400,52 @@ export default function FounderExpensesPage() {
   const owners = options.contacts.filter((contact) => contact.kind === "owner");
   const categories = options.accounts.filter((account) => account.type === "expense");
   const years = Array.from({ length: 8 }, (_, index) => String(thisYear - index));
-  const saved = () => { setEditing(null); setWithdrawing(null); setRefresh((value) => value + 1); };
+  const saved = (partial) => { if (partial !== true) { setEditing(null); setWithdrawing(null); } setRefresh((value) => value + 1); };
   const filtered = Boolean(ownerId || includeWithdrawn) || year !== String(thisYear);
+
+  // One hidden file input serves every "Add receipt" button and menu item.
+  const receiptInput = useRef(null);
+  const receiptFor = useRef(null);
+  const [uploading, setUploading] = useState(null);
+  const pickReceipt = (row) => { receiptFor.current = row; receiptInput.current?.click(); };
+  const uploadReceipts = async (files) => {
+    const row = receiptFor.current;
+    if (!row || !files.length) return;
+    const body = new FormData();
+    files.forEach((file) => body.append("receipts", file));
+    setUploading(row.id);
+    try {
+      await api(`/api/founder-expenses/${row.id}/receipts/`, { method: "POST", body });
+      notify(`${files.length > 1 ? "Receipts" : "Receipt"} added to ${row.vendor}.`);
+      setRefresh((value) => value + 1);
+    } catch (failure) { notify(failure.message, "error"); } finally { setUploading(null); }
+  };
+  const canAddReceipt = (row) => canEdit && row.status === "logged";
+
+  const rowActions = canEdit ? (row) => row.status === "logged" && (
+    <>
+      <MenuItem icon={Pencil} onSelect={() => setEditing(row)}>Edit</MenuItem>
+      <MenuItem icon={Paperclip} onSelect={() => pickReceipt(row)}>{row.has_receipt ? "Add another receipt" : "Add receipt"}</MenuItem>
+      <MenuSeparator />
+      <MenuItem icon={Undo2} tone="danger" onSelect={() => setWithdrawing([row])}>Withdraw</MenuItem>
+    </>
+  ) : undefined;
+  const batchActions = canEdit ? (rows) => {
+    const logged = rows.filter((row) => row.status === "logged");
+    return (
+      <Button size="sm" variant="danger-ghost" disabled={!logged.length} onClick={() => setWithdrawing(logged)}>
+        <Undo2 />Withdraw{logged.length && logged.length !== rows.length ? ` ${logged.length}` : ""}
+      </Button>
+    );
+  } : undefined;
 
   const columns = [
     { key: "date_paid", label: "Paid", className: "whitespace-nowrap text-muted-foreground", render: (row) => formatDate(row.date_paid) },
     { key: "owner", label: "Owner", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell whitespace-nowrap", render: (row) => row.owner_name },
-    { key: "vendor", label: "Vendor and purpose", className: "min-w-56 max-w-sm", render: (row) => (
+    { key: "vendor", label: "Vendor", className: "min-w-48 max-w-xs", render: (row) => (
       <div className="min-w-0">
         <p className={cn("font-medium", row.status === "withdrawn" && "text-muted-foreground line-through")}>{row.vendor}</p>
         <p className="text-[13px]">{row.description}</p>
-        <p className="text-[13px] text-muted-foreground">{row.business_purpose}{row.property_stays_personal ? " · Property stays personal" : ""}</p>
         {row.allocation_note && <p className="text-[13px] text-muted-foreground">Allocation: {row.allocation_note}</p>}
         {row.status === "withdrawn" && <p className="text-[13px] text-warning">Withdrawn: {row.withdrawn_reason}</p>}
       </div>
@@ -404,7 +461,9 @@ export default function FounderExpensesPage() {
       <div className="flex flex-col gap-0.5 text-[13px]">
         {row.receipts.map((item) => <a key={item.id} href={item.download_url} className="max-w-40 truncate text-primary hover:underline">{item.name}</a>)}
         {row.receipt_url && <a href={row.receipt_url} target="_blank" rel="noreferrer noopener" className="text-primary hover:underline">Link</a>}
-        {!row.has_receipt && <span className="text-muted-foreground">—</span>}
+        {!row.has_receipt && (canAddReceipt(row)
+          ? <Button variant="link" size="sm" className="h-auto justify-start text-[13px]" loading={uploading === row.id} onClick={() => pickReceipt(row)}><Paperclip />Add receipt</Button>
+          : <span className="text-muted-foreground">—</span>)}
       </div>
     ) },
     { key: "logged", label: "Logged", headerClassName: "hidden lg:table-cell", className: "hidden lg:table-cell whitespace-nowrap", render: (row) => (
@@ -414,17 +473,13 @@ export default function FounderExpensesPage() {
         <p className={cn("text-[13px]", row.late ? "text-warning" : "text-muted-foreground")}>Deadline {formatDate(row.deadline)}</p>
       </>
     ) },
-    { key: "flags", label: "Flags", className: "min-w-28", render: (row) => <Flags row={row} /> },
-    ...(canEdit ? [{ key: "actions", label: <span className="sr-only">Actions</span>, align: "right", className: "w-12", render: (row) => row.status === "logged" && (
-      <Menu>
-        <MenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`Actions for ${row.vendor}`}><MoreHorizontal /></Button></MenuTrigger>
-        <MenuContent>
-          <MenuItem icon={Pencil} onSelect={() => setEditing(row)}>Edit</MenuItem>
-          <MenuSeparator />
-          <MenuItem icon={Undo2} tone="danger" onSelect={() => setWithdrawing(row)}>Withdraw</MenuItem>
-        </MenuContent>
-      </Menu>
-    ) }] : []),
+    { key: "purpose", label: "Purpose", className: "min-w-48 max-w-xs text-[13px]", render: (row) => (
+      <>
+        <p>{row.business_purpose || <span className="text-muted-foreground">—</span>}</p>
+        {row.property_stays_personal && <p className="text-muted-foreground">Property stays personal</p>}
+      </>
+    ) },
+    { key: "flags", label: "Flags", className: "min-w-28", render: (row) => <Flags row={row} onAddReceipt={canAddReceipt(row) ? pickReceipt : undefined} /> },
   ];
 
   return (
@@ -463,7 +518,7 @@ export default function FounderExpensesPage() {
           </Toolbar>
           {year && (
             <Section title={`${year} summary`} className="mt-5">
-              <Summary key={refresh} year={year} ownerId={ownerId} />
+              <Summary key={refresh} year={year} ownerId={ownerId} onAddReceipt={canEdit ? pickReceipt : undefined} uploading={uploading} />
             </Section>
           )}
         </div>
@@ -473,6 +528,9 @@ export default function FounderExpensesPage() {
             <DataTable
               rows={data.entries}
               columns={columns}
+              rowActions={rowActions}
+              batchActions={batchActions}
+              rowLabel={(row) => `${row.vendor} on ${formatDate(row.date_paid)}`}
               empty={<EmptyState
                 icon={HandCoins}
                 title="No founder expenses"
@@ -486,7 +544,8 @@ export default function FounderExpensesPage() {
         {session.permissions.administer && data?.settings && <WindowSettings key={JSON.stringify(data.settings)} settings={data.settings} onSaved={reload} />}
       </div>
       {editing && <EntryDialog entry={editing} owners={owners} categories={categories} onClose={() => setEditing(null)} onSaved={saved} />}
-      {withdrawing && <WithdrawDialog entry={withdrawing} onClose={() => setWithdrawing(null)} onSaved={saved} />}
+      {withdrawing && <WithdrawDialog entries={withdrawing} onClose={() => setWithdrawing(null)} onSaved={saved} />}
+      <input ref={receiptInput} type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={(event) => { uploadReceipts([...event.target.files]); event.target.value = ""; }} />
       {importing && <ImportDialog onClose={() => setImporting(false)} onSaved={() => setRefresh((value) => value + 1)} />}
     </Page>
   );

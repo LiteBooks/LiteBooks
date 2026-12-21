@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { Bell, Bot, CalendarRange, Copy, Lock, LockOpen, MoreHorizontal, Pencil, Plus, Power, Send, Trash2, UserPlus } from "lucide-react";
+import { Bell, Bot, CalendarRange, Copy, Lock, LockOpen, Pencil, Plus, Power, Send, Trash2, UserPlus } from "lucide-react";
 import { api } from "../api";
 import { ErrorState, fieldError, formatDate, LoadingState, useApiData } from "../components/Common";
 import { useApp } from "../context";
 import { fadeUp } from "@/lib/motion";
 import {
   Badge, Button, Callout, Card, CardContent, CardFooter, CardHeader, CodeBlock, ConfirmDialog, DataTable, Dialog,
-  EmptyState, Field, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Page, Select, Separator,
-  Skeleton, SwitchField, Tooltip,
+  EmptyState, Field, Input, MenuItem, MenuSeparator, Page, Select, Separator,
+  Skeleton, SwitchField,
 } from "@/components/ui";
 
 const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -26,17 +26,15 @@ function FormSkeleton({ fields = 4 }) {
   );
 }
 
-/** A "…" button that opens a row's action menu. */
-function RowMenu({ label = "More actions", children }) {
-  return (
-    <Menu>
-      <Tooltip content={label}>
-        <MenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={label}><MoreHorizontal /></Button></MenuTrigger>
-      </Tooltip>
-      <MenuContent>{children}</MenuContent>
-    </Menu>
-  );
+/** Runs action on each row in turn and returns how many succeeded; reports the first failure. */
+async function eachInTurn(rows, action, notify) {
+  let done = 0;
+  try { for (const row of rows) { await action(row); done += 1; } }
+  catch (error) { notify(done ? `${done} done, then: ${error.message}` : error.message, "error"); }
+  return done;
 }
+
+const count = (rows, noun) => `${rows.length} ${noun}${rows.length === 1 ? "" : "s"}`;
 
 export function PeriodsPage() {
   const { notify } = useApp();
@@ -46,7 +44,16 @@ export function PeriodsPage() {
   const [confirm, setConfirm] = useState(null);
   const [toggling, setToggling] = useState(false);
   const add = async (event) => { event.preventDefault(); setSaving(true); try { const response = await api("/api/periods/", { method: "POST", body: values }); notify(response.created ? "Accounting period added." : "That period already exists.", response.created ? "success" : "info"); await reload(); } catch (error) { notify(error.message, "error"); } finally { setSaving(false); } };
-  const toggle = async () => { setToggling(true); try { const response = await api(`/api/periods/${confirm.id}/toggle/`, { method: "POST" }); notify(`${confirm.label} ${response.action}.`); setConfirm(null); await reload(); } catch (error) { notify(error.message, "error"); } finally { setToggling(false); } };
+  // confirm: { rows, reopen } — rows all closed (reopen) or all open (close).
+  const toggle = async () => {
+    setToggling(true);
+    const { rows, reopen } = confirm;
+    const done = await eachInTurn(rows, (row) => api(`/api/periods/${row.id}/toggle/`, { method: "POST" }), notify);
+    if (done === rows.length) { notify(rows.length > 1 ? `${count(rows, "period")} ${reopen ? "reopened" : "closed"}.` : `${rows[0].label} ${reopen ? "reopened" : "closed"}.`); setConfirm(null); }
+    if (done) await reload();
+    setToggling(false);
+  };
+  const ask = (rows, reopen) => setConfirm({ rows, reopen });
   return (
     <Page title="Period locks" description="Close a month to block new postings and edits dated in it." width="medium">
       <div className="space-y-6">
@@ -75,18 +82,35 @@ export function PeriodsPage() {
               { key: "status", label: "Status", render: (row) => row.is_closed ? <Badge tone="danger"><Lock />Closed</Badge> : <Badge tone="success"><LockOpen />Open</Badge> },
               { key: "closed_by", label: "Changed by", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => row.closed_by || "—" },
               { key: "closed_at", label: "Changed", headerClassName: "hidden sm:table-cell", className: "hidden sm:table-cell text-muted-foreground", render: (row) => row.closed_at ? formatDate(row.closed_at) : "—" },
-              { key: "actions", label: <span className="sr-only">Actions</span>, align: "right", render: (row) => <Button size="sm" variant={row.is_closed ? "secondary" : "danger-ghost"} onClick={() => setConfirm(row)}>{row.is_closed ? "Reopen" : "Close"}</Button> },
+              { key: "toggle", label: <span className="sr-only">Close or reopen</span>, align: "right", render: (row) => <Button size="sm" variant={row.is_closed ? "secondary" : "danger-ghost"} onClick={() => ask([row], row.is_closed)}>{row.is_closed ? "Reopen" : "Close"}</Button> },
             ]}
+            rowLabel={(row) => row.label}
+            actionsColumn={false}
+            rowActions={(row) => row.is_closed
+              ? <MenuItem icon={LockOpen} onSelect={() => ask([row], true)}>Reopen period</MenuItem>
+              : <MenuItem icon={Lock} tone="danger" onSelect={() => ask([row], false)}>Close period</MenuItem>}
+            batchActions={(rows) => {
+              const open = rows.filter((row) => !row.is_closed);
+              const closed = rows.filter((row) => row.is_closed);
+              return (
+                <>
+                  {closed.length > 0 && <Button size="sm" variant="ghost" onClick={() => ask(closed, true)}><LockOpen />Reopen{closed.length !== rows.length ? ` ${closed.length}` : ""}</Button>}
+                  {open.length > 0 && <Button size="sm" variant="danger-ghost" onClick={() => ask(open, false)}><Lock />Close{open.length !== rows.length ? ` ${open.length}` : ""}</Button>}
+                </>
+              );
+            }}
           />
         )}
       </div>
       <ConfirmDialog
         open={Boolean(confirm)}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={`${confirm?.is_closed ? "Reopen" : "Close"} ${confirm?.label || ""}?`}
-        description={confirm?.is_closed ? "Transactions in this month will become editable again." : "New postings and edits dated in this month will be blocked."}
-        confirmLabel={confirm?.is_closed ? "Reopen period" : "Close period"}
-        tone={confirm?.is_closed ? "primary" : "danger"}
+        title={confirm && `${confirm.reopen ? "Reopen" : "Close"} ${confirm.rows.length > 1 ? count(confirm.rows, "period") : confirm.rows[0].label}?`}
+        description={confirm?.reopen
+          ? `Transactions in ${confirm.rows.length > 1 ? "these months" : "this month"} will become editable again.`
+          : `New postings and edits dated in ${confirm?.rows.length > 1 ? "these months" : "this month"} will be blocked.`}
+        confirmLabel={confirm && `${confirm.reopen ? "Reopen" : "Close"} ${confirm.rows.length > 1 ? count(confirm.rows, "period") : "period"}`}
+        tone={confirm?.reopen ? "primary" : "danger"}
         loading={toggling}
         onConfirm={toggle}
       />
@@ -107,7 +131,14 @@ export function UsersPage() {
   const [confirm, setConfirm] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
-  const remove = async () => { setDeleting(true); try { await api(`/api/users/${confirm.id}/`, { method: "DELETE" }); notify(`${confirm.username} deleted.`); setConfirm(null); await reload(); } catch (error) { notify(error.message, "error"); } finally { setDeleting(false); } };
+  const remove = async () => {
+    setDeleting(true);
+    const done = await eachInTurn(confirm, (row) => api(`/api/users/${row.id}/`, { method: "DELETE" }), notify);
+    if (done === confirm.length) { notify(confirm.length > 1 ? `${count(confirm, "user")} deleted.` : `${confirm[0].username} deleted.`); setConfirm(null); }
+    if (done) await reload();
+    setDeleting(false);
+  };
+  const isSelf = (row) => row.id === session?.user?.id;
   const submit = async (event) => { event.preventDefault(); setSaving(true); setErrors({}); try { await api("/api/users/", { method: "POST", body: values }); notify("User created."); setValues(blankUser); setAdding(false); await reload(); } catch (error) { setErrors({ ...(error.fields || {}), __all__: error.message }); } finally { setSaving(false); } };
   const openAdd = () => { setErrors({}); setAdding(true); };
   return (
@@ -122,14 +153,19 @@ export function UsersPage() {
             { key: "name", label: "Name", headerClassName: "hidden sm:table-cell", className: "hidden sm:table-cell", render: (row) => row.name || <span className="text-subtle-foreground">—</span> },
             { key: "role", label: "Role", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => row.role_label },
             { key: "status", label: "Status", render: (row) => row.is_active ? <Badge tone="success" dot>Active</Badge> : <Badge>Inactive</Badge> },
-            { key: "actions", label: <span className="sr-only">Actions</span>, align: "right", render: (row) => (
-              <RowMenu label={`Actions for ${row.username}`}>
-                <MenuItem icon={Pencil} onSelect={() => navigate(`/settings/users/${row.id}/edit/`)}>Edit</MenuItem>
-                <MenuSeparator />
-                <MenuItem icon={Trash2} tone="danger" disabled={row.id === session?.user?.id} onSelect={() => setConfirm(row)}>Delete</MenuItem>
-              </RowMenu>
-            ) },
           ]}
+          rowLabel={(row) => row.username}
+          rowActions={(row) => (
+            <>
+              <MenuItem icon={Pencil} onSelect={() => navigate(`/settings/users/${row.id}/edit/`)}>Edit</MenuItem>
+              <MenuSeparator />
+              <MenuItem icon={Trash2} tone="danger" disabled={isSelf(row)} onSelect={() => setConfirm([row])}>Delete</MenuItem>
+            </>
+          )}
+          batchActions={(rows) => {
+            const others = rows.filter((row) => !isSelf(row));
+            return <Button size="sm" variant="danger-ghost" disabled={!others.length} onClick={() => setConfirm(others)}><Trash2 />Delete{others.length && others.length !== rows.length ? ` ${others.length}` : ""}</Button>;
+          }}
         />
       )}
       <Dialog
@@ -160,9 +196,9 @@ export function UsersPage() {
       <ConfirmDialog
         open={Boolean(confirm)}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={`Delete ${confirm?.username || ""}?`}
-        description="This permanently removes the login. Users who have already posted transactions cannot be deleted — deactivate them instead."
-        confirmLabel="Delete user"
+        title={confirm && `Delete ${confirm.length > 1 ? count(confirm, "user") : confirm[0].username}?`}
+        description={`This permanently removes ${confirm?.length > 1 ? "the logins" : "the login"}. Users who have already posted transactions cannot be deleted — deactivate them instead.`}
+        confirmLabel={confirm?.length > 1 ? `Delete ${count(confirm, "user")}` : "Delete user"}
         loading={deleting}
         onConfirm={remove}
       />
@@ -328,7 +364,13 @@ export function AiAccessPage() {
   const endpoint = `${window.location.origin}/mcp/`;
   const insecure = window.location.protocol === "http:" && !["localhost", "127.0.0.1"].includes(window.location.hostname);
   const create = async (event) => { event.preventDefault(); setSaving(true); setErrors({}); try { const response = await api("/api/tokens/", { method: "POST", body: { name } }); setIssued(response); setName(""); setCreating(false); await reload(); } catch (error) { setErrors({ ...(error.fields || {}), __all__: error.message }); } finally { setSaving(false); } };
-  const revoke = async () => { setRevoking(true); try { await api(`/api/tokens/${confirm.id}/`, { method: "DELETE" }); notify(`${confirm.name} revoked.`); if (issued?.token.id === confirm.id) setIssued(null); setConfirm(null); await reload(); } catch (error) { notify(error.message, "error"); } finally { setRevoking(false); } };
+  const revoke = async () => {
+    setRevoking(true);
+    const done = await eachInTurn(confirm, async (row) => { await api(`/api/tokens/${row.id}/`, { method: "DELETE" }); if (issued?.token.id === row.id) setIssued(null); }, notify);
+    if (done === confirm.length) { notify(confirm.length > 1 ? `${count(confirm, "token")} revoked.` : `${confirm[0].name} revoked.`); setConfirm(null); }
+    if (done) await reload();
+    setRevoking(false);
+  };
   const desktopConfig = issued && JSON.stringify({ mcpServers: { litebooks: { command: "npx", args: ["-y", "mcp-remote", endpoint, "--header", "Authorization:${LITEBOOKS_AUTH}", ...(insecure ? ["--allow-http"] : [])], env: { LITEBOOKS_AUTH: `Bearer ${issued.secret}` } } } }, null, 2);
   const openCreate = () => { setErrors({}); setCreating(true); };
   return (
@@ -365,8 +407,12 @@ export function AiAccessPage() {
               { key: "hint", label: "Token", headerClassName: "hidden sm:table-cell", className: "hidden sm:table-cell text-muted-foreground", render: (row) => <span className="num">…{row.hint}</span> },
               { key: "created_at", label: "Created", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => formatDate(row.created_at) },
               { key: "last_used_at", label: "Last used", className: "text-muted-foreground", render: (row) => row.last_used_at ? formatDate(row.last_used_at) : "Never" },
-              { key: "actions", label: <span className="sr-only">Actions</span>, align: "right", render: (row) => <Button size="sm" variant="danger-ghost" onClick={() => setConfirm(row)}>Revoke</Button> },
+              { key: "revoke", label: <span className="sr-only">Revoke</span>, align: "right", render: (row) => <Button size="sm" variant="danger-ghost" onClick={() => setConfirm([row])}>Revoke</Button> },
             ]}
+            rowLabel={(row) => row.name}
+            actionsColumn={false}
+            rowActions={(row) => <MenuItem icon={Trash2} tone="danger" onSelect={() => setConfirm([row])}>Revoke token</MenuItem>}
+            batchActions={(rows) => <Button size="sm" variant="danger-ghost" onClick={() => setConfirm(rows)}><Trash2 />Revoke</Button>}
           />
         )}
       </div>
@@ -387,9 +433,9 @@ export function AiAccessPage() {
       <ConfirmDialog
         open={Boolean(confirm)}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={`Revoke ${confirm?.name || ""}?`}
-        description="Assistants using this token lose access immediately."
-        confirmLabel="Revoke token"
+        title={confirm && `Revoke ${confirm.length > 1 ? count(confirm, "token") : confirm[0].name}?`}
+        description={`Assistants using ${confirm?.length > 1 ? "these tokens" : "this token"} lose access immediately.`}
+        confirmLabel={confirm?.length > 1 ? `Revoke ${count(confirm, "token")}` : "Revoke token"}
         loading={revoking}
         onConfirm={revoke}
       />
@@ -494,8 +540,17 @@ export function NotificationsPage() {
     catch (failure) { notify(failure.message, "error"); }
     finally { setTesting(null); await reload(); }
   };
-  const toggle = async (row) => { try { await api(`/api/notifications/channels/${row.id}/`, { method: "POST", body: { name: row.name, kind: row.kind, is_active: !row.is_active } }); await reload(); } catch (failure) { notify(failure.message, "error"); } };
-  const remove = async () => { setDeleting(true); try { await api(`/api/notifications/channels/${confirm.id}/`, { method: "DELETE" }); notify(`${confirm.name} removed.`); setConfirm(null); await reload(); } catch (failure) { notify(failure.message, "error"); } finally { setDeleting(false); } };
+  const setActive = async (rows, isActive) => {
+    const done = await eachInTurn(rows, (row) => api(`/api/notifications/channels/${row.id}/`, { method: "POST", body: { name: row.name, kind: row.kind, is_active: isActive } }), notify);
+    if (done) await reload();
+  };
+  const remove = async () => {
+    setDeleting(true);
+    const done = await eachInTurn(confirm, (row) => api(`/api/notifications/channels/${row.id}/`, { method: "DELETE" }), notify);
+    if (done === confirm.length) { notify(confirm.length > 1 ? `${count(confirm, "channel")} removed.` : `${confirm[0].name} removed.`); setConfirm(null); }
+    if (done) await reload();
+    setDeleting(false);
+  };
   const openAdd = () => { setErrors({}); setAdding(true); };
   return (
     <Page
@@ -514,17 +569,30 @@ export function NotificationsPage() {
             { key: "kind", label: "Type", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => row.kind_label },
             { key: "status", label: "Status", render: (row) => !row.is_active ? <Badge>Off</Badge> : row.last_error ? <Badge tone="danger" dot title={row.last_error}>Failing</Badge> : <Badge tone="success" dot>On</Badge> },
             { key: "last_sent_at", label: "Last delivered", headerClassName: "hidden sm:table-cell", className: "hidden sm:table-cell", render: (row) => <><span className="text-muted-foreground">{formatWhen(row.last_sent_at)}</span>{row.last_error && <p className="mt-0.5 max-w-64 text-[13px] text-danger">{row.last_error}</p>}</> },
-            { key: "actions", label: <span className="sr-only">Actions</span>, align: "right", render: (row) => (
-              <div className="flex items-center justify-end gap-1">
-                <Button size="sm" variant="ghost" loading={testing === row.id} onClick={() => test(row)}>{testing === row.id ? "Sending…" : <><Send />Send test</>}</Button>
-                <RowMenu label={`Actions for ${row.name}`}>
-                  <MenuItem icon={Power} onSelect={() => toggle(row)}>{row.is_active ? "Turn off" : "Turn on"}</MenuItem>
-                  <MenuSeparator />
-                  <MenuItem icon={Trash2} tone="danger" onSelect={() => setConfirm(row)}>Delete</MenuItem>
-                </RowMenu>
-              </div>
+            { key: "test", label: <span className="sr-only">Send test</span>, align: "right", className: "pr-0", render: (row) => (
+              <Button size="sm" variant="ghost" loading={testing === row.id} onClick={() => test(row)}>{testing === row.id ? "Sending…" : <><Send />Send test</>}</Button>
             ) },
           ]}
+          rowLabel={(row) => row.name}
+          rowActions={(row) => (
+            <>
+              <MenuItem icon={Send} onSelect={() => test(row)}>Send test</MenuItem>
+              <MenuItem icon={Power} onSelect={() => setActive([row], !row.is_active)}>{row.is_active ? "Turn off" : "Turn on"}</MenuItem>
+              <MenuSeparator />
+              <MenuItem icon={Trash2} tone="danger" onSelect={() => setConfirm([row])}>Delete</MenuItem>
+            </>
+          )}
+          batchActions={(rows) => {
+            const on = rows.filter((row) => row.is_active);
+            const off = rows.filter((row) => !row.is_active);
+            return (
+              <>
+                {off.length > 0 && <Button size="sm" variant="ghost" onClick={() => setActive(off, true)}><Power />Turn on{off.length !== rows.length ? ` ${off.length}` : ""}</Button>}
+                {on.length > 0 && <Button size="sm" variant="ghost" onClick={() => setActive(on, false)}><Power />Turn off{on.length !== rows.length ? ` ${on.length}` : ""}</Button>}
+                <Button size="sm" variant="danger-ghost" onClick={() => setConfirm(rows)}><Trash2 />Delete</Button>
+              </>
+            );
+          }}
         />
       )}
       <Dialog
@@ -553,9 +621,9 @@ export function NotificationsPage() {
       <ConfirmDialog
         open={Boolean(confirm)}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={`Delete ${confirm?.name || ""}?`}
-        description="Cards that remind through this channel stop posting to it. Its delivery history is removed too."
-        confirmLabel="Delete channel"
+        title={confirm && `Delete ${confirm.length > 1 ? count(confirm, "channel") : confirm[0].name}?`}
+        description={confirm?.length > 1 ? "Cards that remind through these channels stop posting to them. Their delivery history is removed too." : "Cards that remind through this channel stop posting to it. Its delivery history is removed too."}
+        confirmLabel={confirm?.length > 1 ? `Delete ${count(confirm, "channel")}` : "Delete channel"}
         loading={deleting}
         onConfirm={remove}
       />
