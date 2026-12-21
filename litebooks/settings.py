@@ -96,7 +96,7 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-LITEBOOKS_VERSION = "0.4.1"
+LITEBOOKS_VERSION = "0.4.2"
 LITEBOOKS_GIT_SHA = os.environ.get("LITEBOOKS_GIT_SHA", "unknown")
 LITEBOOKS_BUILD_TIME = os.environ.get("LITEBOOKS_BUILD_TIME", "unknown")
 LITEBOOKS_UPDATES_ENABLED = os.environ.get("LITEBOOKS_UPDATES_ENABLED", "true").lower() == "true"
