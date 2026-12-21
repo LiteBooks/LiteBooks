@@ -437,6 +437,26 @@ class ApiToken(models.Model):
         return token.user
 
 
+class McpSession(models.Model):
+    """One MCP client connection, named by the Mcp-Session-Id header.
+
+    Remembers which tool list the client last saw, so the server can tell it
+    with notifications/tools/list_changed when the tools change, including
+    after a deploy. Requests are still stateless: a client that sends no
+    session id is served exactly as before and simply gets no notifications.
+    """
+
+    session_id = models.CharField(max_length=64, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mcp_sessions")
+    listed_fingerprint = models.CharField(max_length=64, blank=True)
+    notified_fingerprint = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    def __str__(self):
+        return f"MCP session {self.session_id[:8]} ({self.user})"
+
+
 class AuditEvent(models.Model):
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     action = models.CharField(max_length=30)

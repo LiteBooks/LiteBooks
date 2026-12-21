@@ -53,6 +53,12 @@ if [ "${LITEBOOKS_COLLECT_STATIC:-false}" = "true" ]; then
   python "${MANAGE_PY}" collectstatic --noinput || echo "Static collection skipped or not configured." >&2
 fi
 
+# Refuse to serve with a broken MCP tool registry (a tool with no schema or an
+# unknown access level), even when migrations are skipped.
+if [ "${1:-}" = "gunicorn" ]; then
+  python "${MANAGE_PY}" check
+fi
+
 # The payment reminder scheduler runs beside the web server in this container,
 # so it is updated and restarted together with it.
 if [ "${1:-}" = "gunicorn" ] && [ "${LITEBOOKS_REMINDERS_ENABLED:-true}" = "true" ]; then

@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
 
@@ -78,8 +80,22 @@ def entry_snapshot(entry):
     }
 
 
+_audit_collector = ContextVar("audit_collector", default=None)
+
+
+@contextmanager
+def collect_audit_events():
+    """Yield a list that receives the id of every audit event recorded inside the block."""
+    collected = []
+    token = _audit_collector.set(collected)
+    try:
+        yield collected
+    finally:
+        _audit_collector.reset(token)
+
+
 def record_audit(actor, action, instance, before=None, after=None):
-    AuditEvent.objects.create(
+    event = AuditEvent.objects.create(
         actor=actor,
         action=action,
         object_type=instance._meta.label,
@@ -87,6 +103,9 @@ def record_audit(actor, action, instance, before=None, after=None):
         before=before or {},
         after=after or {},
     )
+    collected = _audit_collector.get()
+    if collected is not None:
+        collected.append(event.pk)
 
 
 def source_managed(entry):

@@ -55,6 +55,7 @@ def local_problems():
     unreachable = sorted(set(declared) - offered)
     if unreachable:
         problems.append(f"Registered but offered to no role: {', '.join(unreachable)}")
+    problems.extend(mcp.registry_problems())
     for item in mcp.TOOLS.values():
         try:
             json.dumps(item.definition())

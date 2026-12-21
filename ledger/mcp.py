@@ -18,13 +18,15 @@ import re
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+from difflib import get_close_matches
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import PurePath
+from secrets import token_urlsafe
 
 from django.conf import settings
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.db.models import DecimalField, Q, Sum, Value
@@ -48,6 +50,7 @@ from .models import (
     ImportReminder,
     JournalEntry,
     JournalLine,
+    McpSession,
     OwnerActivity,
     OwnerInterestPeriod,
     PartnershipSettings,
@@ -61,8 +64,9 @@ from .permissions import ROLE_LEVEL, user_role
 from .reporting import aging, balance_sheet, income_statement, owner_balances, trial_balance
 from .apps import PROCESS_STARTED_AT
 from .sync import is_synced_account, mark_synced, sync_status, synced_accounts
-from . import founder, import_reminders, owner_links, transfers
+from . import founder, import_reminders, mcp_schema, owner_links, transfers
 from .services import (
+    collect_audit_events,
     create_document,
     create_entry,
     create_owner_activity,
@@ -102,6 +106,8 @@ Founder-borne expenses are business expenses an owner paid personally and agreed
 
 Before relying on totals, call account_sync_status to see when each bank and card account was last synced and how its book balance compares with the latest statement, and say how current the books are. list_import_reminders says which accounts are due or overdue for a statement import and from what date to download each one. When the user says when an account's statement comes out, set it with set_import_reminder (monthly on the day after the statement closes, or every N days); confirm the schedule with them first. server_info reports which LiteBooks build you are connected to and which tools it offers.
 
+If a tool these instructions mention is missing from your tool list, or its arguments seem out of date, your list was loaded before the server changed. Call litebooks_describe to see every tool available now with its current schema, then run it with litebooks_call_read (read tools) or litebooks_call_write (write tools), passing its arguments unchanged. They behave exactly like calling the tool directly, including dry_run defaults, so follow the tool's own description.
+
 Amounts are decimal strings with two places. Dates are ISO 8601 (YYYY-MM-DD). Months that are closed in LiteBooks reject postings; call list_periods to see which are closed. To trace who changed a record and when, use search_audit_log.
 """
 
@@ -110,15 +116,30 @@ class ToolError(Exception):
     """A problem the assistant can fix by calling the tool differently."""
 
 
+READ, WRITE = "read", "write"
+ACCESS_LEVELS = (READ, WRITE)
+
+
 @dataclass(frozen=True)
 class Tool:
+    """One MCP tool. access is the single source of truth for whether it changes data.
+
+    A tool that does not declare access is a write tool, so a forgotten
+    declaration can only make a tool harder to reach, never easier.
+    """
+
     name: str
     description: str
     input_schema: dict
     handler: object
     minimum_role: str = UserProfile.Role.VIEWER
-    read_only: bool = True
+    access: str = WRITE
     destructive: bool = False
+    output_schema: dict | None = None
+
+    @property
+    def read_only(self):
+        return self.access == READ
 
     def definition(self):
         return {
@@ -132,14 +153,38 @@ class Tool:
 TOOLS = {}
 
 
-def tool(name, description, properties, required=(), minimum_role=UserProfile.Role.VIEWER, read_only=True, destructive=False):
+def register_tool(item):
+    """Add or replace a tool at runtime. Sessions learn of it through tools/list_changed."""
+    problems = mcp_schema.tool_problems(item, ACCESS_LEVELS)
+    if problems:
+        raise ImproperlyConfigured(f"MCP tool {item.name!r} cannot be registered: " + "; ".join(problems))
+    TOOLS[item.name] = item
+    return item
+
+
+def unregister_tool(name):
+    return TOOLS.pop(name, None)
+
+
+def tool(name, description, properties, required=(), minimum_role=UserProfile.Role.VIEWER, access=WRITE, destructive=False, output_schema=None):
     schema = {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
     def register(handler):
-        TOOLS[name] = Tool(name, description, schema, handler, minimum_role, read_only, destructive)
+        register_tool(Tool(name, description, schema, handler, minimum_role, access, destructive, output_schema))
         return handler
 
     return register
+
+
+def registry_problems():
+    """Every reason the registry is unfit to serve. Checked at startup (ledger.checks) and in CI."""
+    return [f"{item.name}: {problem}" for item in TOOLS.values() for problem in mcp_schema.tool_problems(item, ACCESS_LEVELS)]
+
+
+def tools_fingerprint(tools):
+    """Changes whenever a tool is added, removed, or has its definition changed."""
+    definitions = sorted((item.definition() for item in tools), key=lambda item: item["name"])
+    return sha256(json.dumps(definitions, sort_keys=True).encode()).hexdigest()
 
 
 def allowed_tools(user):
@@ -246,6 +291,7 @@ ACCOUNT_FIELDS = {
     "list_accounts",
     "List the chart of accounts with each account's id, code, type, subtype, description, and current balance. Call this before categorizing anything.",
     {"include_inactive": {"type": "boolean", "default": False}},
+    access="read",
 )
 def list_accounts(user, args):
     accounts = Account.objects.order_by("code")
@@ -271,7 +317,7 @@ def save_account(user, form, before=None):
     ACCOUNT_FIELDS,
     required=("code", "name", "type"),
     minimum_role=UserProfile.Role.ADMIN,
-    read_only=False,
+    access="write",
 )
 def create_account(user, args):
     data = {key: args.get(key, "") for key in ACCOUNT_FIELDS}
@@ -286,7 +332,7 @@ def create_account(user, args):
     {"account_id": {"type": "integer"}, **ACCOUNT_FIELDS, "is_active": {"type": "boolean"}},
     required=("account_id",),
     minimum_role=UserProfile.Role.ADMIN,
-    read_only=False,
+    access="write",
 )
 def update_account(user, args):
     account = get_account(required(args, "account_id"))
@@ -300,6 +346,7 @@ def update_account(user, args):
     "list_contacts",
     "List customers, vendors, and owners. Attach a contact to imported transactions when the counterparty is a known one.",
     {"kind": {"type": "string", "enum": Contact.Kind.values}, "include_inactive": {"type": "boolean", "default": False}},
+    access="read",
 )
 def list_contacts(user, args):
     contacts = Contact.objects.all()
@@ -316,7 +363,7 @@ def list_contacts(user, args):
     {"name": {"type": "string"}, "kind": {"type": "string", "enum": Contact.Kind.values}, "email": {"type": "string"}, "phone": {"type": "string"}, "notes": {"type": "string"}},
     required=("name", "kind"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def create_contact(user, args):
     form = ContactForm({"name": args.get("name", ""), "kind": args.get("kind", ""), "email": args.get("email", ""), "phone": args.get("phone", ""), "notes": args.get("notes", ""), "address": "", "is_active": True})
@@ -345,7 +392,7 @@ CONTACT_FIELDS = ("name", "kind", "email", "phone", "address", "notes", "is_acti
     },
     required=("contact_id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def update_contact(user, args):
     contact = get_contact(required(args, "contact_id"))
@@ -373,6 +420,7 @@ def update_contact(user, args):
         "include_deleted": {"type": "boolean", "default": False},
         "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 200},
     },
+    access="read",
 )
 def search_transactions(user, args):
     entries = entries_queryset()
@@ -414,6 +462,7 @@ def merchant_words(description):
         "bank_account_id": {"type": "integer", "description": "The statement's own account, left out of the results. Without it, bank, cash, and credit card accounts are left out."},
     },
     required=("descriptions",),
+    access="read",
 )
 def categorization_history(user, args):
     descriptions = args.get("descriptions") or []
@@ -525,7 +574,7 @@ def chosen_transfer(pk, claimed):
     },
     required=("statement_account_id", "rows"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def import_transactions(user, args):
     statement_account = get_account(required(args, "statement_account_id"), "statement_account_id")
@@ -743,6 +792,7 @@ def import_transactions(user, args):
         "end": {"type": "string", "description": "YYYY-MM-DD"},
     },
     required=("start", "end"),
+    access="read",
 )
 def list_unlinked_transfers(user, args):
     start = parse_date(required(args, "start"), "start")
@@ -780,6 +830,7 @@ def list_unlinked_transfers(user, args):
         "owner_id": {"type": "integer", "description": "Only this owner's activity."},
     },
     required=("start", "end"),
+    access="read",
 )
 def list_unlinked_owner_activity(user, args):
     start = parse_date(required(args, "start"), "start")
@@ -826,7 +877,7 @@ def list_unlinked_owner_activity(user, args):
     },
     required=("owner_activity_id", "statement_account_id", "date", "description", "amount"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def link_owner_activity_to_statement(user, args):
     try:
@@ -940,7 +991,7 @@ def parse_lines(raw_lines):
     },
     required=("transaction_id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def update_transaction(user, args):
     entry = entries_queryset().get(pk=required(args, "transaction_id"))
@@ -967,7 +1018,7 @@ def update_transaction(user, args):
     {"transaction_id": {"type": "integer"}, "reason": {"type": "string"}},
     required=("transaction_id", "reason"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
     destructive=True,
 )
 def delete_transaction(user, args):
@@ -982,7 +1033,7 @@ def delete_transaction(user, args):
     {"transaction_id": {"type": "integer"}},
     required=("transaction_id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def restore_transaction(user, args):
     entry = entries_queryset().get(pk=required(args, "transaction_id"))
@@ -1002,7 +1053,7 @@ def restore_transaction(user, args):
     },
     required=("date", "description", "lines"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def create_journal_entry(user, args):
     entry = create_entry(
@@ -1021,6 +1072,7 @@ def create_journal_entry(user, args):
     "Show one transaction in full: its lines, who created, posted, or deleted it, its attachments, the invoice, bill, payment, or owner activity it came from, and any linked transaction.",
     {"transaction_id": {"type": "integer"}},
     required=("transaction_id",),
+    access="read",
 )
 def get_transaction(user, args):
     entry = (
@@ -1159,6 +1211,7 @@ def validated_document_fields(kind, data, instance=None):
         "due_before": {"type": "string", "description": "Due date before this day, YYYY-MM-DD. With status=unpaid this lists what is overdue."},
         "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
     },
+    access="read",
 )
 def list_documents(user, args):
     documents = documents_queryset()
@@ -1189,6 +1242,7 @@ def list_documents(user, args):
     "Show one invoice or bill in full, including every payment recorded against it and whether it can still be edited.",
     {"document_id": {"type": "integer"}},
     required=("document_id",),
+    access="read",
 )
 def get_document_tool(user, args):
     return {"document": document_detail(get_document(required(args, "document_id")))}
@@ -1200,7 +1254,7 @@ def get_document_tool(user, args):
     {"kind": {"type": "string", "enum": BusinessDocument.Kind.values}, **DOCUMENT_FIELDS},
     required=("kind", *DOCUMENT_FIELDS),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def create_document_tool(user, args):
     kind = args.get("kind")
@@ -1217,7 +1271,7 @@ def create_document_tool(user, args):
     {"document_id": {"type": "integer"}, **DOCUMENT_FIELDS},
     required=("document_id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def update_document_tool(user, args):
     document = get_document(required(args, "document_id"))
@@ -1245,7 +1299,7 @@ def update_document_tool(user, args):
     },
     required=("document_id", "date", "amount", "cash_account_id"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def record_payment(user, args):
     document = get_document(required(args, "document_id"))
@@ -1330,6 +1384,7 @@ OWNER_ACTIVITY_FIELDS = {
         "include_deleted": {"type": "boolean", "default": False},
         "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
     },
+    access="read",
 )
 def list_owner_activity(user, args):
     activities = owner_activities_queryset()
@@ -1355,7 +1410,7 @@ def list_owner_activity(user, args):
     OWNER_ACTIVITY_FIELDS,
     required=("owner_id", "kind", "date", "amount", "cash_account_id", "offset_account_id"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def record_owner_activity(user, args):
     activity = create_owner_activity(
@@ -1377,7 +1432,7 @@ def record_owner_activity(user, args):
     {"activity_id": {"type": "integer"}, **OWNER_ACTIVITY_FIELDS},
     required=("activity_id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def update_owner_activity_tool(user, args):
     activity = get_owner_activity(required(args, "activity_id"))
@@ -1424,6 +1479,7 @@ def period_args(args):
     "list_periods",
     "Show which months are closed. Closed months reject every posting, edit, delete, and restore dated in them. Months never closed are open and are not listed unless they fall within year.",
     {"year": {"type": "integer", "description": "List all twelve months of this year, open or closed."}},
+    access="read",
 )
 def list_periods(user, args):
     periods = AccountingPeriod.objects.select_related("closed_by")
@@ -1453,7 +1509,7 @@ def set_period_closed(user, args, closed):
     {"year": {"type": "integer"}, "month": {"type": "integer", "minimum": 1, "maximum": 12}},
     required=("year", "month"),
     minimum_role=UserProfile.Role.ADMIN,
-    read_only=False,
+    access="write",
 )
 def close_period(user, args):
     return set_period_closed(user, args, closed=True)
@@ -1465,7 +1521,7 @@ def close_period(user, args):
     {"year": {"type": "integer"}, "month": {"type": "integer", "minimum": 1, "maximum": 12}},
     required=("year", "month"),
     minimum_role=UserProfile.Role.ADMIN,
-    read_only=False,
+    access="write",
     destructive=True,
 )
 def reopen_period(user, args):
@@ -1500,6 +1556,7 @@ AUDIT_LABELS = {model._meta.label: name for name, model in AUDIT_RECORD_TYPES.it
         "end": {"type": "string", "description": "YYYY-MM-DD"},
         "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
     },
+    access="read",
 )
 def search_audit_log(user, args):
     events = AuditEvent.objects.select_related("actor")
@@ -1543,6 +1600,7 @@ AS_OF = {"as_of": {"type": "string", "description": "YYYY-MM-DD. Defaults to tod
     "trial_balance",
     "Every account's debit or credit balance as of a date, with totals. Use it to check that the books balance and as the starting point for review or adjustments.",
     AS_OF,
+    access="read",
 )
 def trial_balance_report(user, args):
     as_of = optional_date(args, "as_of") or date.today()
@@ -1559,6 +1617,7 @@ def trial_balance_report(user, args):
     "balance_sheet",
     "Assets, liabilities, and equity as of a date. Equity includes current earnings (revenue minus expenses not yet closed to retained earnings).",
     AS_OF,
+    access="read",
 )
 def balance_sheet_report(user, args):
     as_of = optional_date(args, "as_of") or date.today()
@@ -1580,6 +1639,7 @@ def balance_sheet_report(user, args):
         "start": {"type": "string", "description": "YYYY-MM-DD. Defaults to January 1 of the end date's year."},
         "end": {"type": "string", "description": "YYYY-MM-DD. Defaults to today."},
     },
+    access="read",
 )
 def income_statement_report(user, args):
     end = optional_date(args, "end") or date.today()
@@ -1606,6 +1666,7 @@ def income_statement_report(user, args):
         **AS_OF,
     },
     required=("kind",),
+    access="read",
 )
 def aging_report(user, args):
     kinds = {"receivables": BusinessDocument.Kind.INVOICE, "payables": BusinessDocument.Kind.BILL}
@@ -1638,6 +1699,7 @@ def aging_report(user, args):
     "owner_balances",
     "Each owner's cumulative contributions, draws, and what the business owes them on owner loans, as of a date.",
     AS_OF,
+    access="read",
 )
 def owner_balances_report(user, args):
     as_of = optional_date(args, "as_of") or date.today()
@@ -1661,6 +1723,7 @@ def owner_balances_report(user, args):
         "account_id": {"type": "integer"},
         "limit": {"type": "integer", "default": 500, "minimum": 1, "maximum": 2000},
     },
+    access="read",
 )
 def general_ledger(user, args):
     end = optional_date(args, "end") or date.today()
@@ -1722,6 +1785,7 @@ def general_ledger(user, args):
         "owner_id": {"type": "integer", "description": "Only this owner's periods."},
         "include_reserved": {"type": "boolean", "default": True},
     },
+    access="read",
 )
 def list_owner_interests(user, args):
     periods = OwnerInterestPeriod.objects.select_related("owner_contact").order_by("owner_contact__name", "effective_start")
@@ -1741,6 +1805,7 @@ def list_owner_interests(user, args):
     "Every owner's stated and effective ownership percentage on one date. Effective percentages apply the unissued interest policy (pro rata to issued: 45/45 with 10 reserved is 50/50). Owners who have left show 0.",
     {"date": {"type": "string", "description": "YYYY-MM-DD"}},
     required=("date",),
+    access="read",
 )
 def ownership_as_of_tool(user, args):
     return ownership_as_of(parse_date(required(args, "date"), "date"))
@@ -1757,6 +1822,7 @@ def ownership_as_of_tool(user, args):
         "change_day_belongs_to": {"type": "string", "enum": PartnershipSettings.ChangeDay.values, "description": "Under the calendar day convention, whether activity dated on the variation date (the last day of the outgoing interest, i.e. the day before new percentages take effect) goes to the outgoing owners (default, per Treas. Reg. §1.706-4) or the incoming owners. Overrides the saved setting."},
     },
     required=("start", "end"),
+    access="read",
 )
 def partner_allocation_report_tool(user, args):
     start, end = parse_date(required(args, "start"), "start"), parse_date(required(args, "end"), "end")
@@ -1774,6 +1840,7 @@ def partner_allocation_report_tool(user, args):
         "owner_id": {"type": "integer"},
     },
     required=("start", "end"),
+    access="read",
 )
 def capital_account_rollforward_tool(user, args):
     start, end = parse_date(required(args, "start"), "start"), parse_date(required(args, "end"), "end")
@@ -1798,6 +1865,7 @@ def capital_account_rollforward_tool(user, args):
     "server_info",
     "Which LiteBooks build this connection is talking to: app version, git commit, build time, when this server process started, the tools available to your token, and feature flags. Compare git_commit with the expected release to confirm an update is live.",
     {},
+    access="read",
 )
 def server_info(user, args):
     return {
@@ -1806,7 +1874,7 @@ def server_info(user, args):
         "build_time": settings.LITEBOOKS_BUILD_TIME,
         "mcp_server_started_at": PROCESS_STARTED_AT.isoformat(),
         "tools": [item.name for item in allowed_tools(user)],
-        "feature_flags": {"in_app_updates": settings.LITEBOOKS_UPDATES_ENABLED, "tools_list_changed_notifications": False},
+        "feature_flags": {"in_app_updates": settings.LITEBOOKS_UPDATES_ENABLED, "tools_list_changed_notifications": True},
     }
 
 
@@ -1814,6 +1882,7 @@ def server_info(user, args):
     "account_sync_status",
     "How current and how accurate each bank and credit card account is: last_synced_at (when an import last completed, even one with no new rows; null if never), the latest posted transaction date, the book balance, the latest statement balance entered in the web app, the book balance on that statement's end date, and difference_vs_statement (book minus statement; null when no statement has been entered), reminder_status (ok, due, or overdue, as list_import_reminders reports it; null when import reminders are off for the account), and suggested_start_date (the day after the latest transaction: start the next statement download there). Balances are signed toward the account's normal side, so a card balance is the amount owed. Check this before relying on totals.",
     {"account_id": {"type": "integer", "description": "Only this bank or credit card account."}},
+    access="read",
 )
 def account_sync_status(user, args):
     if args.get("account_id") is not None:
@@ -1833,6 +1902,7 @@ def account_sync_status(user, args):
     "suggested_start_date is the day after the latest imported transaction: download the statement from that date, since starting earlier can duplicate rows that have no bank reference. "
     "Accounts with reminders turned off are left out. Nothing is changed.",
     {"as_of": {"type": "string", "description": "YYYY-MM-DD. Defaults to today in the app's time zone."}},
+    access="read",
 )
 def list_import_reminders(user, args):
     as_of = parse_date(args["as_of"], "as_of") if args.get("as_of") else import_reminders.today_local()
@@ -1855,7 +1925,7 @@ def list_import_reminders(user, args):
     },
     required=("account_id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def set_import_reminder(user, args):
     account = get_account(required(args, "account_id"))
@@ -2006,7 +2076,7 @@ def founder_warnings(status, values, has_receipt):
     },
     required=("owner_id", "date_paid", "vendor", "description", "amount", "business_purpose"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def log_founder_expense(user, args):
     dry_run = args.get("dry_run", True) is not False
@@ -2056,7 +2126,7 @@ def log_founder_expense(user, args):
     {"id": {"type": "integer"}, **FOUNDER_EXPENSE_INPUTS},
     required=("id",),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def update_founder_expense(user, args):
     for key in SERVER_SET:
@@ -2081,7 +2151,7 @@ def update_founder_expense(user, args):
     {"id": {"type": "integer"}, "reason": {"type": "string"}},
     required=("id", "reason"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
     destructive=True,
 )
 def withdraw_founder_expense(user, args):
@@ -2096,7 +2166,7 @@ def withdraw_founder_expense(user, args):
     {"id": {"type": "integer"}, **RECEIPT_INPUT["properties"]},
     required=("id", "filename", "mime_type", "content_base64"),
     minimum_role=UserProfile.Role.BOOKKEEPER,
-    read_only=False,
+    access="write",
 )
 def attach_founder_expense_receipt(user, args):
     expense = get_founder_expense(args)
@@ -2121,6 +2191,7 @@ def attach_founder_expense_receipt(user, args):
         "include_withdrawn": {"type": "boolean", "default": False},
         "flagged": {"type": "boolean"},
     },
+    access="read",
 )
 def list_founder_expenses(user, args):
     start, end = optional_date(args, "start"), optional_date(args, "end")
@@ -2150,6 +2221,7 @@ def founder_year(args, key):
     "founder_expense_summary",
     "Per owner, a year's founder-borne expenses by date paid, withdrawn entries excluded: the same numbers as the web app's yearly summary. count, total (full charges), business_total, totals by category, flagged_count (logged after their deadline; late_count is the same number), and the entries missing a receipt. For the owner's personal return; never include these in company totals.",
     {"year_paid": {"type": "integer"}, "year": {"type": "integer", "description": "Older name for year_paid."}, "owner_id": {"type": "integer"}},
+    access="read",
 )
 def founder_expense_summary(user, args):
     key = "year_paid" if args.get("year_paid") is not None else "year"
@@ -2163,6 +2235,7 @@ def founder_expense_summary(user, args):
     "get_founder_expense_settings",
     "The founder expense logging rules: the special window (payments from special_window_start to special_window_end must be logged by special_window_deadline; all null when there is no window) and standard_deadline_days for every other payment. Read only: these are changed in the web app by an administrator.",
     {},
+    access="read",
 )
 def get_founder_expense_settings(user, args):
     return {"settings": founder.settings_json()}
@@ -2173,6 +2246,7 @@ def get_founder_expense_settings(user, args):
     "One founder expense receipt: its metadata (name, type, size, sha256, entry) and the file itself as base64. sha256_verified says whether the stored file still matches the hash recorded when it was uploaded.",
     {"receipt_id": {"type": "integer"}},
     required=("receipt_id",),
+    access="read",
 )
 def get_founder_expense_receipt(user, args):
     pk = required(args, "receipt_id")
@@ -2193,7 +2267,200 @@ def get_founder_expense_receipt(user, args):
     }
 
 
+# -- Gateway --------------------------------------------------------------------
+#
+# Clients read tools/list once per connection and cache it, so a tool shipped
+# mid-conversation is invisible until the client lists again. These three tools
+# never change name or schema. Through them an assistant can find and run any
+# tool the server has now, whatever its cached list says.
+#
+# They add no capability: they look the target up in the same registry, apply
+# the same role check, run the same handler with the same arguments (so dry_run
+# defaults and period locks apply unchanged), and record the same audit events.
+# On top of that they check the arguments against the target's schema first,
+# and a write through the gateway leaves one extra audit event naming the tool.
+
+DESCRIBE, CALL_READ, CALL_WRITE = "litebooks_describe", "litebooks_call_read", "litebooks_call_write"
+GATEWAY_TOOLS = (DESCRIBE, CALL_READ, CALL_WRITE)
+GATEWAY_FOR_ACCESS = {READ: CALL_READ, WRITE: CALL_WRITE}
+GATEWAY_AUDIT_ACTION = "gateway_call"
+GATEWAY_AUDIT_TYPE = "mcp.Tool"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """A tool result that sets isError itself instead of raising."""
+
+    payload: dict
+    is_error: bool = False
+
+
+def run_handler(item, user, args):
+    """Run one tool's handler. Returns (payload, None) or (None, error message). Shared by every way in."""
+    try:
+        return item.handler(user, args), None
+    except (ToolError, ValidationError, ObjectDoesNotExist, ValueError, TypeError) as error:
+        return None, "That record was not found." if isinstance(error, ObjectDoesNotExist) and not str(error) else error_text(error)
+
+
+def not_permitted_message(name):
+    return f"Unknown tool or not permitted for your role: {name!r}."
+
+
+def close_matches(name, names):
+    name = str(name or "").strip().lower()
+    names = sorted(names)
+    matches = get_close_matches(name, names, n=5, cutoff=0.5)
+    matches += [item for item in names if name and (name in item or item in name) and item not in matches]
+    return matches[:5]
+
+
+def not_found(name, user):
+    matches = close_matches(name, [item.name for item in allowed_tools(user)])
+    hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+    return {"code": "not_found", "message": f"No tool named {name!r}.{hint} Call {DESCRIBE} to list every tool.", "close_matches": matches}
+
+
+def describe_tool(item, include_schemas):
+    described = {
+        "name": item.name,
+        "description": item.description,
+        "access": item.access,
+        "minimum_role": item.minimum_role,
+        "destructive": item.destructive,
+    }
+    if include_schemas:
+        described["input_schema"] = item.input_schema
+        described["output_schema"] = item.output_schema
+    return described
+
+
+def format_problem(field, schema, value):
+    """The two conventions every tool documents: dates are YYYY-MM-DD and amounts are decimals.
+
+    Checked with the same parsers the tools use, so an argument passes here
+    exactly when the tool itself would accept it. Empty strings are left to the
+    tool, which treats them as omitted.
+    """
+    if value == "":
+        return None
+    try:
+        if isinstance(value, str) and "YYYY-MM-DD" in (schema.get("description") or ""):
+            parse_date(value, field)
+        elif field == "amount" or field.endswith("_amount"):
+            parse_amount(value, field)
+    except ToolError as error:
+        return str(error).removeprefix(f"{field} ")
+    return None
+
+
+def validate_arguments(item, args):
+    if not isinstance(args, dict):
+        return [{"field": "arguments", "message": "must be an object."}]
+    return mcp_schema.validate(item.input_schema, args, format_check=format_problem)
+
+
+def record_gateway_call(user, item, args, ok, event_ids):
+    after = {"tool": item.name, "via": "gateway", "gateway": GATEWAY_FOR_ACCESS[item.access], "access": item.access, "outcome": "ok" if ok else "error"}
+    if "dry_run" in item.input_schema.get("properties", {}):
+        after["dry_run"] = args.get("dry_run", True) is not False
+    # Ids of what the call itself recorded; a failed call rolls its own events back.
+    after["audit_event_ids"] = list(AuditEvent.objects.filter(pk__in=event_ids).order_by("pk").values_list("pk", flat=True))
+    AuditEvent.objects.create(actor=user, action=GATEWAY_AUDIT_ACTION, object_type=GATEWAY_AUDIT_TYPE, object_id=item.name, after=after)
+
+
+def gateway_call(user, args, access):
+    name = args.get("tool")
+    if not isinstance(name, str) or not name.strip():
+        return Outcome({"tool": name, "error": {"code": "invalid_arguments", "message": "tool is required: the name of the tool to run.", "fields": [{"field": "tool", "message": "is required."}]}}, True)
+    name = name.strip()
+    if name in GATEWAY_TOOLS:
+        return Outcome({"tool": name, "error": {"code": "not_callable", "message": f"{name} is a gateway tool. Call it directly."}}, True)
+    item = TOOLS.get(name)
+    if item is None:
+        return Outcome({"tool": name, "error": not_found(name, user)}, True)
+    if item not in allowed_tools(user):
+        return Outcome({"tool": name, "error": {"code": "not_permitted", "message": not_permitted_message(name)}}, True)
+    if item.access != access:
+        other = GATEWAY_FOR_ACCESS[item.access]
+        return Outcome({"tool": name, "error": {"code": "wrong_access", "message": f"{name} is a {item.access} tool. Call it with {other}, not {GATEWAY_FOR_ACCESS[access]}."}}, True)
+    target_args = args.get("arguments")
+    target_args = {} if target_args is None else target_args
+    fields = validate_arguments(item, target_args)
+    if fields:
+        summary = "; ".join(f"{problem['field']} {problem['message']}" for problem in fields)
+        return Outcome({"tool": name, "error": {"code": "invalid_arguments", "message": f"Arguments do not match {name}'s input schema, so it did not run: {summary}", "fields": fields}}, True)
+    if access == WRITE:
+        with collect_audit_events() as event_ids:
+            payload, message = run_handler(item, user, target_args)
+        record_gateway_call(user, item, target_args, message is None, event_ids)
+    else:
+        payload, message = run_handler(item, user, target_args)
+    if message is not None:
+        return Outcome({"tool": name, "error": {"code": "tool_error", "message": message}}, True)
+    return Outcome({"tool": name, "result": payload})
+
+
+GATEWAY_CALL_INPUTS = {
+    "tool": {"type": "string", "description": f"The tool's name, as {DESCRIBE} lists it."},
+    "arguments": {"type": "object", "description": "The tool's own arguments, exactly as you would pass them to it directly. Checked against its input schema before it runs."},
+}
+
+
+@tool(
+    "litebooks_describe",
+    "Every LiteBooks tool available to your token right now, including tools added since your tool list was loaded: name, description, input JSON Schema, output schema when documented, and access (read or write). "
+    f"Run a read tool with {CALL_READ} and a write tool with {CALL_WRITE}. Pass name for one tool; include_schemas=false lists names and descriptions only.",
+    {
+        "name": {"type": "string", "description": "One tool's name. Omit to list all."},
+        "include_schemas": {"type": "boolean", "default": True},
+    },
+    access=READ,
+)
+def litebooks_describe(user, args):
+    include_schemas = args.get("include_schemas", True) is not False
+    tools = allowed_tools(user)
+    name = args.get("name")
+    if name not in (None, ""):
+        tools = [item for item in tools if item.name == str(name).strip()]
+        if not tools:
+            return Outcome({"tool": name, "error": not_found(name, user)}, True)
+    return {
+        "app_version": settings.LITEBOOKS_VERSION,
+        "git_commit": settings.LITEBOOKS_GIT_SHA,
+        "tools_fingerprint": tools_fingerprint(allowed_tools(user)),
+        "tools": [describe_tool(item, include_schemas) for item in sorted(tools, key=lambda item: item.name)],
+    }
+
+
+@tool(
+    "litebooks_call_read",
+    f"Run a read-only LiteBooks tool by name, including one added since your tool list was loaded. Exactly the same as calling the tool directly; the arguments are first checked against its input schema. Returns {{tool, result}} or {{tool, error}}. Write tools are refused: use {CALL_WRITE}.",
+    GATEWAY_CALL_INPUTS,
+    required=("tool",),
+    access=READ,
+)
+def litebooks_call_read(user, args):
+    return gateway_call(user, args, READ)
+
+
+@tool(
+    "litebooks_call_write",
+    f"Run a LiteBooks tool that changes data, by name, including one added since your tool list was loaded. Exactly the same as calling the tool directly: same permissions, same dry_run default, same period locks, same audit log, plus an audit event naming the tool. The arguments are first checked against its input schema. Follow the tool's own description (dry run first, confirm with the user). Returns {{tool, result}} or {{tool, error}}. Read tools are refused: use {CALL_READ}.",
+    GATEWAY_CALL_INPUTS,
+    required=("tool",),
+    minimum_role=UserProfile.Role.BOOKKEEPER,
+    access=WRITE,
+    destructive=True,
+)
+def litebooks_call_write(user, args):
+    return gateway_call(user, args, WRITE)
+
+
 # -- Transport ----------------------------------------------------------------
+
+SESSION_HEADER = "Mcp-Session-Id"
+SESSION_IDLE_DAYS = 30
 
 
 def rpc_result(message_id, result):
@@ -2218,26 +2485,81 @@ def call_tool(user, params):
     if found is None:
         return None
     args = params.get("arguments") or {}
-    try:
-        payload = found.handler(user, args)
-    except (ToolError, ValidationError, ObjectDoesNotExist, ValueError, TypeError) as error:
-        message = "That record was not found." if isinstance(error, ObjectDoesNotExist) and not str(error) else error_text(error)
+    payload, message = run_handler(found, user, args)
+    if message is not None:
         return {"content": [{"type": "text", "text": message}], "isError": True}
-    return {"content": [{"type": "text", "text": json.dumps(payload, indent=1)}], "structuredContent": payload, "isError": False}
+    is_error = False
+    if isinstance(payload, Outcome):
+        payload, is_error = payload.payload, payload.is_error
+    return {"content": [{"type": "text", "text": json.dumps(payload, indent=1)}], "structuredContent": payload, "isError": is_error}
+
+
+LIST_CHANGED = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+
+
+def start_session(user, fingerprint):
+    stale = timezone.now() - timedelta(days=SESSION_IDLE_DAYS)
+    McpSession.objects.filter(last_seen_at__lt=stale).delete()
+    return McpSession.objects.create(session_id=token_urlsafe(32), user=user, listed_fingerprint=fingerprint, notified_fingerprint=fingerprint)
+
+
+def pending_list_change(session, fingerprint):
+    """True once per change: the client has not listed this tool set and has not been told about it."""
+    return session is not None and fingerprint not in (session.listed_fingerprint, session.notified_fingerprint)
+
+
+def accepts_event_stream(request):
+    return "text/event-stream" in request.headers.get("Accept", "")
+
+
+def event_stream(*messages):
+    body = "".join(f"event: message\ndata: {json.dumps(message)}\n\n" for message in messages)
+    return HttpResponse(body, content_type="text/event-stream")
+
+
+def reply(request, session, fingerprint, response):
+    """Send response, preceded by tools/list_changed when this session has an unseen tool change.
+
+    The server runs under sync workers and keeps no stream open, so the
+    notification rides on the client's next request: the POST is answered as
+    a short event stream (allowed by Streamable HTTP when the client accepts
+    text/event-stream) carrying the notification and then the response.
+    """
+    if not pending_list_change(session, fingerprint) or not accepts_event_stream(request) or response.status_code != 200:
+        return response
+    McpSession.objects.filter(pk=session.pk).update(notified_fingerprint=fingerprint)
+    return event_stream(LIST_CHANGED, json.loads(response.content))
 
 
 @csrf_exempt
 def mcp_endpoint(request):
-    if request.method != "POST":
-        # Stateless server: there is no event stream to GET and no session to DELETE.
+    if request.method not in ("POST", "DELETE"):
+        # No standalone event stream: sync workers must not be held open by idle clients.
+        # A session's notifications ride on its next POST instead (see reply()).
         response = HttpResponse(status=405)
-        response["Allow"] = "POST"
+        response["Allow"] = "POST, DELETE"
         return response
     user = bearer_user(request)
     if user is None:
         response = JsonResponse({"error": "A valid LiteBooks API token is required."}, status=401)
         response["WWW-Authenticate"] = 'Bearer realm="LiteBooks"'
         return response
+
+    session = None
+    session_id = request.headers.get(SESSION_HEADER, "").strip()
+    if session_id:
+        session = McpSession.objects.filter(session_id=session_id, user=user).first()
+        if session is None:
+            # Expired or unknown: the client must initialize again (and so list tools afresh).
+            return rpc_error(None, -32001, "Session not found. Initialize a new session.", status=404)
+        if timezone.now() - session.last_seen_at > timedelta(minutes=5):
+            McpSession.objects.filter(pk=session.pk).update(last_seen_at=timezone.now())
+    if request.method == "DELETE":
+        if session is None:
+            return HttpResponse(status=400)
+        session.delete()
+        return HttpResponse(status=204)
+
     try:
         message = json.loads(request.body or b"")
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -2249,21 +2571,27 @@ def mcp_endpoint(request):
         return HttpResponse(status=202)
 
     message_id, method, params = message["id"], message["method"], message.get("params") or {}
+    tools = allowed_tools(user)
+    fingerprint = tools_fingerprint(tools)
     if method == "initialize":
         requested = params.get("protocolVersion")
-        return rpc_result(message_id, {
+        response = rpc_result(message_id, {
             "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {"tools": {"listChanged": True}},
             "serverInfo": {"name": "litebooks", "title": "LiteBooks", "version": settings.LITEBOOKS_VERSION},
             "instructions": INSTRUCTIONS,
         })
+        response[SESSION_HEADER] = start_session(user, fingerprint).session_id
+        return response
     if method == "ping":
-        return rpc_result(message_id, {})
+        return reply(request, session, fingerprint, rpc_result(message_id, {}))
     if method == "tools/list":
-        return rpc_result(message_id, {"tools": [item.definition() for item in allowed_tools(user)]})
+        if session is not None:
+            McpSession.objects.filter(pk=session.pk).update(listed_fingerprint=fingerprint, notified_fingerprint=fingerprint)
+        return rpc_result(message_id, {"tools": [item.definition() for item in tools]})
     if method == "tools/call":
         result = call_tool(user, params)
         if result is None:
-            return rpc_error(message_id, -32602, f"Unknown tool or not permitted for your role: {params.get('name')!r}.")
-        return rpc_result(message_id, result)
-    return rpc_error(message_id, -32601, f"Method not found: {method}.")
+            return reply(request, session, fingerprint, rpc_error(message_id, -32602, not_permitted_message(params.get("name"))))
+        return reply(request, session, fingerprint, rpc_result(message_id, result))
+    return reply(request, session, fingerprint, rpc_error(message_id, -32601, f"Method not found: {method}."))
