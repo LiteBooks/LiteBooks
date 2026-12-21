@@ -1,7 +1,9 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { Box, CircularProgress, Typography } from "@mui/material";
+import { motion } from "motion/react";
 import Layout from "./components/Layout";
-import { BrandMark, Page } from "./components/Common";
+import { BrandMark } from "./components/Common";
+import { SettingsLayout } from "./components/SectionNav";
+import { Button, EmptyState, Page } from "@/components/ui";
 import { useApp } from "./context";
 import Dashboard from "./pages/Dashboard";
 import { AccountsList, AccountDetail, AccountForm } from "./pages/Accounts";
@@ -16,13 +18,22 @@ import { ReportDetail, ReportsIndex } from "./pages/Reports";
 import { AiAccessPage, ImportSettingsPage, NotificationsPage, PeriodsPage, ProfilePage, UserEditPage, UsersPage } from "./pages/Settings";
 import SystemUpdatePage from "./pages/SystemUpdate";
 import { TransactionDetail, TransactionForm, TransactionsList } from "./pages/Transactions";
+import { Link } from "react-router-dom";
+import { Compass } from "lucide-react";
 
 function FullPageLoading() {
-  return <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center" }}><Box sx={{ textAlign: "center", display: "grid", justifyItems: "center" }}><BrandMark size={56} sx={{ mb: 2 }} /><CircularProgress size={24} /><Typography color="text.secondary" sx={{ mt: 1.5 }}>Loading LiteBooks</Typography></Box></Box>;
+  return (
+    <div className="grid min-h-screen place-items-center bg-background">
+      <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.4 }} className="flex flex-col items-center gap-4">
+        <motion.div animate={{ y: [0, -4, 0] }} transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}><BrandMark size={48} /></motion.div>
+        <p className="text-sm text-muted-foreground">Loading your books…</p>
+      </motion.div>
+    </div>
+  );
 }
 
 function NotFound() {
-  return <Page title="Page not found" crumbs={[{ label: "Not found" }]}><Typography color="text.secondary">The page you requested does not exist.</Typography></Page>;
+  return <Page title="Page not found"><EmptyState icon={Compass} title="We couldn't find that page" description="It may have moved. Try the search, or head back home." action={<Button asChild variant="primary"><Link to="/">Go home</Link></Button>} /></Page>;
 }
 
 export default function App() {
@@ -54,21 +65,28 @@ export default function App() {
         <Route path="/documents/:id/edit/" element={<DocumentForm />} />
         <Route path="/documents/:id/payment/" element={<PaymentForm />} />
         <Route path="/owners/" element={<OwnersList />} />
+        <Route path="/owners/ownership/" element={<PartnershipSettingsPage />} />
+        <Route path="/owners/founder-expenses/" element={<FounderExpensesPage />} />
         <Route path="/owners/activity/new/" element={<OwnerActivityForm />} />
         <Route path="/owners/activity/:id/edit/" element={<OwnerActivityForm />} />
         <Route path="/reports/" element={<ReportsIndex />} />
+        <Route path="/reports/audit/" element={<AuditPage />} />
         <Route path="/reports/:report/" element={<ReportDetail />} />
-        <Route path="/settings/periods/" element={<PeriodsPage />} />
-        <Route path="/settings/partnership/" element={<PartnershipSettingsPage />} />
-        <Route path="/settings/profile/" element={<ProfilePage />} />
-        <Route path="/settings/users/" element={<UsersPage />} />
-        <Route path="/settings/users/:id/edit/" element={<UserEditPage />} />
-        <Route path="/settings/updates/" element={<SystemUpdatePage />} />
-        <Route path="/settings/ai/" element={<AiAccessPage />} />
-        <Route path="/settings/imports/" element={<ImportSettingsPage />} />
-        <Route path="/settings/notifications/" element={<NotificationsPage />} />
-        <Route path="/audit/" element={<AuditPage />} />
-        <Route path="/founder-expenses/" element={<FounderExpensesPage />} />
+        <Route path="/settings/" element={<SettingsLayout />}>
+          <Route index element={<Navigate to="/settings/profile/" replace />} />
+          <Route path="profile/" element={<ProfilePage />} />
+          <Route path="users/" element={<UsersPage />} />
+          <Route path="users/:id/edit/" element={<UserEditPage />} />
+          <Route path="periods/" element={<PeriodsPage />} />
+          <Route path="imports/" element={<ImportSettingsPage />} />
+          <Route path="notifications/" element={<NotificationsPage />} />
+          <Route path="ai/" element={<AiAccessPage />} />
+          <Route path="updates/" element={<SystemUpdatePage />} />
+        </Route>
+        {/* Addresses from before the navigation was reorganised. */}
+        <Route path="/settings/partnership/" element={<Navigate to="/owners/ownership/" replace />} />
+        <Route path="/founder-expenses/" element={<Navigate to={`/owners/founder-expenses/${location.search}`} replace />} />
+        <Route path="/audit/" element={<Navigate to={`/reports/audit/${location.search}`} replace />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Layout>

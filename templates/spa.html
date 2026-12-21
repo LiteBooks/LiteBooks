@@ -4,7 +4,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#18332d">
+  <meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111614" media="(prefers-color-scheme: dark)">
+  <script>
+    // Apply the saved light/dark choice before the app loads, so the page never flashes.
+    (function () {
+      try {
+        var choice = localStorage.getItem("litebooks-theme") || "system";
+        var dark = choice === "dark" || (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        if (dark) document.documentElement.classList.add("dark");
+      } catch (e) {}
+    })();
+  </script>
   <title>LiteBooks</title>
   <link rel="icon" href="{% static 'brand/litebooks.svg' %}" type="image/svg+xml">
   <link rel="icon" href="{% static 'brand/favicon-32.png' %}" type="image/png" sizes="32x32">

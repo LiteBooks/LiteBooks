@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
-import { Link as RouterLink, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Divider, FormGroup, Link, MenuItem, Paper, Stack, Switch, FormControlLabel, TextField, Typography } from "@mui/material";
-import AddRounded from "@mui/icons-material/AddRounded";
-import EditRounded from "@mui/icons-material/EditRounded";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { BookOpen, Landmark, Minus, Pencil, Plus } from "lucide-react";
 import { api } from "../api";
-import { DataTable, ErrorState, fieldError, formatDate, formatMoney, FormActions, LoadingState, Page, PageLoading, useApiData } from "../components/Common";
+import { ErrorState, fieldError, formatDate, formatDateTime, formatMoney, LoadingState, Money, plural, useApiData } from "../components/Common";
 import { useApp } from "../context";
+import { cn } from "@/lib/utils";
+import {
+  Badge, Button, Callout, Card, CardContent, CardFooter, CardHeader, CheckboxField, DataTable, EmptyState, Field, Input,
+  Page, SearchInput, Segmented, Select, Separator, SwitchField, Textarea, Toolbar, DatePicker,
+} from "@/components/ui";
 import { SchedulerStatus } from "./Settings";
 
 const subtypeTypes = {
@@ -16,90 +19,264 @@ const subtypeTypes = {
   cost_of_goods: "expense", operating_expense: "expense", other_expense: "expense",
 };
 
+const TYPE_ORDER = ["asset", "liability", "equity", "revenue", "expense"];
+
+function whenOrNever(value) {
+  return value ? formatDateTime(value) : "Never";
+}
+
 export function AccountsList() {
   const { session } = useApp();
   const { data, loading, error } = useApiData("/api/accounts/", []);
+  const [search, setSearch] = useState("");
+  const [type, setType] = useState("all");
+  const accounts = data?.accounts || [];
+
+  const groups = useMemo(() => {
+    const byType = new Map();
+    for (const account of accounts) {
+      if (!byType.has(account.type)) byType.set(account.type, { type: account.type, label: account.type_label, accounts: [] });
+      byType.get(account.type).accounts.push(account);
+    }
+    const rank = (key) => (TYPE_ORDER.indexOf(key) === -1 ? TYPE_ORDER.length : TYPE_ORDER.indexOf(key));
+    return [...byType.values()].sort((a, b) => rank(a.type) - rank(b.type));
+  }, [accounts]);
+
+  const needle = search.trim().toLowerCase();
+  const visible = groups
+    .filter((group) => type === "all" || group.type === type)
+    .map((group) => ({
+      ...group,
+      accounts: needle
+        ? group.accounts.filter((a) => [a.code, a.name, a.description, a.subtype_label].some((v) => v && String(v).toLowerCase().includes(needle)))
+        : group.accounts,
+    }))
+    .filter((group) => group.accounts.length);
+
+  const newAccount = session.permissions.administer && <Button asChild variant="primary"><Link to="/accounts/new/"><Plus />New account</Link></Button>;
+
   return (
-    <Page title="Accounts" eyebrow="Chart of accounts" crumbs={[{ label: "Accounts" }]} actions={session.permissions.administer && <Button component={RouterLink} to="/accounts/new/" variant="contained" startIcon={<AddRounded />}>New account</Button>}>
-      {loading ? <LoadingState /> : error ? <ErrorState error={error} /> : <DataTable rows={data.accounts} emptyTitle="No accounts yet" columns={[
-        { key: "code", label: "Code" },
-        { key: "name", label: "Name", sx: { minWidth: 180 }, render: (row) => <Link sx={{ fontWeight: 700 }} component={RouterLink} to={`/accounts/${row.id}/`}>{row.name}</Link> },
-        { key: "description", label: "Description", sx: { minWidth: 220 }, render: (row) => row.description || "—" },
-        { key: "type", label: "Type", render: (row) => row.type_label },
-        { key: "subtype", label: "Subtype", render: (row) => row.subtype_label || "—" },
-        { key: "status", label: "Status", render: (row) => <Chip size="small" color={row.is_active ? "success" : "default"} variant="outlined" label={row.is_active ? "Active" : "Inactive"} /> },
-        { key: "balance", label: "Balance", align: "right", render: (row) => <Typography sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{formatMoney(row.balance)}</Typography> },
-      ]} />}
+    <Page title="Accounts" description="Your chart of accounts, grouped by type." actions={newAccount}>
+      {loading ? <LoadingState /> : error ? <ErrorState error={error} /> : !accounts.length ? (
+        <Card>
+          <EmptyState icon={Landmark} title="No accounts yet" description="Add bank, card, income, and expense accounts to start keeping books." action={session.permissions.administer && <Button asChild variant="primary" size="sm"><Link to="/accounts/new/"><Plus />New account</Link></Button>} />
+        </Card>
+      ) : (
+        <>
+          <Toolbar>
+            <SearchInput value={search} onChange={setSearch} placeholder="Search accounts" aria-label="Search accounts" />
+            {groups.length > 1 && (
+              <div className="max-w-full overflow-x-auto [scrollbar-width:none]">
+                <Segmented
+                  value={type}
+                  onValueChange={setType}
+                  options={[{ value: "all", label: "All" }, ...groups.map((group) => ({ value: group.type, label: group.label }))]}
+                />
+              </div>
+            )}
+          </Toolbar>
+          {visible.length ? (
+            <div className="space-y-6">
+              {visible.map((group) => (
+                <Card key={group.type} className="overflow-hidden">
+                  <CardHeader title={group.label} description={plural(group.accounts.length, "account")} />
+                  <DataTable
+                    bare
+                    className="border-t border-border"
+                    rows={group.accounts}
+                    rowHref={(row) => `/accounts/${row.id}/`}
+                    columns={[
+                      { key: "code", label: "Code", headerClassName: "w-24", className: "num w-24 text-muted-foreground" },
+                      {
+                        key: "name", label: "Name", render: (row) => (
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-medium">{row.name}</span>
+                              {!row.is_active && <Badge>Inactive</Badge>}
+                            </div>
+                            {row.description && <p className="truncate text-[13px] text-muted-foreground">{row.description}</p>}
+                          </div>
+                        ), className: "max-w-[28rem]",
+                      },
+                      { key: "subtype", label: "Subtype", render: (row) => <span className="text-muted-foreground">{row.subtype_label || "—"}</span>, headerClassName: "hidden md:table-cell w-48", className: "hidden md:table-cell w-48" },
+                      { key: "balance", label: "Balance", align: "right", render: (row) => <Money value={row.balance} className="font-medium" />, headerClassName: "w-40", className: "w-40" },
+                    ]}
+                  />
+                </Card>
+              ))}
+            </div>
+          ) : (
+            <Card><EmptyState title="No matching accounts" description="Try a different search or account type." action={<Button size="sm" onClick={() => { setSearch(""); setType("all"); }}>Clear filters</Button>} /></Card>
+          )}
+        </>
+      )}
     </Page>
   );
 }
 
 export function AccountDetail() {
   const { id } = useParams();
-  const { session } = useApp();
   const { data, loading, error } = useApiData(`/api/accounts/${id}/`, [id]);
-  if (loading) return <PageLoading title="Account" />;
+  if (loading) return <Page title="Account" crumbs={[{ label: "Accounts", to: "/accounts/" }, { label: "Loading…" }]}><LoadingState /></Page>;
   if (error) return <Page title="Account" crumbs={[{ label: "Accounts", to: "/accounts/" }, { label: "Unavailable" }]}><ErrorState error={error} /></Page>;
+  return <AccountView key={data.account.id} data={data} />;
+}
+
+function AccountView({ data }) {
+  const { session } = useApp();
   const account = data.account;
+  const [sync, setSync] = useState(data.sync);
+  const isCard = account.subtype === "credit_card";
+  const canEdit = session.permissions.edit_books;
+  const showStatementForm = Boolean(sync) && canEdit;
+  const hasSide = showStatementForm || isCard || Boolean(data.import_reminder);
+
+  const actions = (
+    <>
+      {session.permissions.administer && <Button asChild variant="ghost"><Link to={`/accounts/${account.id}/edit/`}><Pencil />Edit</Link></Button>}
+      {canEdit && (
+        <>
+          <Button asChild><Link to={`/transactions/new/?account=${account.id}&side=credit`}><Minus />Credit</Link></Button>
+          <Button asChild variant="primary"><Link to={`/transactions/new/?account=${account.id}&side=debit`}><Plus />Debit</Link></Button>
+        </>
+      )}
+    </>
+  );
+
+  const ledger = (
+    <Card className="overflow-hidden">
+      <CardHeader title="Ledger" description="Posted activity in this account." />
+      <DataTable
+        bare
+        className="border-t border-border"
+        rows={data.ledger}
+        rowHref={(row) => `/transactions/${row.entry.id}/`}
+        empty={<EmptyState icon={BookOpen} title="No posted activity" description="Transactions that touch this account will show here." />}
+        columns={[
+          { key: "date", label: "Date", render: (row) => <span className="whitespace-nowrap text-muted-foreground">{formatDate(row.date)}</span> },
+          { key: "entry", label: "Entry", render: (row) => <Link to={`/transactions/${row.entry.id}/`} className="num text-muted-foreground hover:text-primary">{row.entry.number}</Link>, headerClassName: "hidden md:table-cell", className: "hidden md:table-cell" },
+          { key: "description", label: "Description", render: (row) => <span className="line-clamp-2">{row.description}</span>, className: "min-w-48 max-w-[24rem]" },
+          { key: "debit", label: "Debit", align: "right", render: (row) => Number(row.debit) ? <Money value={row.debit} /> : <span className="text-subtle-foreground">—</span> },
+          { key: "credit", label: "Credit", align: "right", render: (row) => Number(row.credit) ? <Money value={row.credit} /> : <span className="text-subtle-foreground">—</span> },
+          { key: "balance", label: "Balance", align: "right", render: (row) => <Money value={row.balance} className="font-medium" /> },
+        ]}
+      />
+    </Card>
+  );
+
   return (
-    <Page title={account.name} eyebrow={`${account.code} · ${account.type_label}`} subtitle={account.description} crumbs={[{ label: "Accounts", to: "/accounts/" }, { label: account.name }]} actions={<>{session.permissions.edit_books && <><Button component={RouterLink} to={`/transactions/new/?account=${account.id}&side=credit`} variant="outlined">Credit</Button><Button component={RouterLink} to={`/transactions/new/?account=${account.id}&side=debit`} variant="contained">Debit</Button></>}{session.permissions.administer && <Button component={RouterLink} to={`/accounts/${account.id}/edit/`} color="inherit" startIcon={<EditRounded />}>Edit</Button>}</>}>
-      <Stack direction={{ xs: "column", md: "row" }} spacing={3} sx={{ alignItems: { md: "flex-start" }, mb: 3 }}>
-        <Card sx={{ width: { xs: "100%", sm: 360 }, flexShrink: 0, borderLeft: 4, borderLeftColor: "primary.main" }}><CardContent><Typography variant="overline" color="text.secondary">Current balance</Typography><Typography sx={{ fontSize: 28, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatMoney(account.balance)}</Typography><Typography variant="caption" color="text.secondary">{account.normal_balance} normal balance</Typography></CardContent></Card>
-        {data.sync && <SyncPanel key={account.id} accountId={account.id} isCard={account.subtype === "credit_card"} initial={data.sync} canEdit={session.permissions.edit_books} />}
-      </Stack>
-      {account.subtype === "credit_card" && <ReminderPanel key={`reminder-${account.id}`} accountId={account.id} initial={data.reminder} canEdit={session.permissions.edit_books} isAdmin={session.permissions.administer} />}
-      {data.import_reminder && <ImportReminderPanel key={`import-reminder-${account.id}`} accountId={account.id} initial={data.import_reminder} canEdit={session.permissions.edit_books} />}
-      <Typography variant="h2" sx={{ mb: 1.5 }}>Account ledger</Typography>
-      <DataTable rows={data.ledger} emptyTitle="No posted activity" columns={[
-        { key: "date", label: "Date", render: (row) => formatDate(row.date) },
-        { key: "entry", label: "Entry", render: (row) => <Link component={RouterLink} to={`/transactions/${row.entry.id}/`}>{row.entry.number}</Link> },
-        { key: "description", label: "Description", sx: { minWidth: 220 } },
-        { key: "debit", label: "Debit", align: "right", render: (row) => Number(row.debit) ? formatMoney(row.debit) : "—" },
-        { key: "credit", label: "Credit", align: "right", render: (row) => Number(row.credit) ? formatMoney(row.credit) : "—" },
-        { key: "balance", label: "Balance", align: "right", render: (row) => <Typography sx={{ fontWeight: 600 }}>{formatMoney(row.balance)}</Typography> },
-      ]} />
+    <Page
+      title={account.name}
+      meta={<><span className="num">{account.code}</span><span aria-hidden>·</span><span>{account.type_label}</span>{account.subtype_label && <><span aria-hidden>·</span><span>{account.subtype_label}</span></>}{!account.is_active && <Badge>Inactive</Badge>}</>}
+      description={account.description}
+      crumbs={[{ label: "Accounts", to: "/accounts/" }, { label: account.name }]}
+      actions={actions}
+    >
+      <div className="space-y-6">
+        <BalanceSummary account={account} sync={sync} />
+        <div className={cn("grid gap-6", hasSide && "xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start")}>
+          <div className="min-w-0">{ledger}</div>
+          {hasSide && (
+            <div className="grid gap-6 lg:grid-cols-2 xl:grid-cols-1">
+              {showStatementForm && <StatementForm accountId={account.id} isCard={isCard} onSaved={setSync} />}
+              {isCard && <ReminderPanel key={`reminder-${account.id}`} accountId={account.id} initial={data.reminder} canEdit={canEdit} isAdmin={session.permissions.administer} />}
+              {data.import_reminder && <ImportReminderPanel key={`import-reminder-${account.id}`} accountId={account.id} initial={data.import_reminder} canEdit={canEdit} />}
+            </div>
+          )}
+        </div>
+      </div>
     </Page>
   );
 }
 
-function formatDateTime(value) {
-  return value ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value)) : "Never";
+function SummaryItem({ label, children, caption }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[13px] text-muted-foreground">{label}</p>
+      <div className="mt-1 text-sm font-medium text-foreground">{children}</div>
+      {caption && <p className="mt-0.5 text-[13px] text-muted-foreground">{caption}</p>}
+    </div>
+  );
 }
 
-function SyncPanel({ accountId, isCard, initial, canEdit }) {
+function BalanceSummary({ account, sync }) {
+  const statement = sync?.latest_statement;
+  const difference = sync?.difference_vs_statement;
+  const matches = statement && Number(difference) === 0;
+  return (
+    <Card className="p-5">
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-center">
+        <div className="lg:w-72 lg:shrink-0">
+          <p className="text-[13px] font-medium text-muted-foreground">Current balance</p>
+          <p className="num mt-1.5 text-3xl leading-none font-semibold tracking-tight text-foreground">{formatMoney(account.balance)}</p>
+          <p className="mt-2 text-[13px] text-muted-foreground">{account.normal_balance} normal balance</p>
+        </div>
+        {sync && (
+          <>
+            <Separator className="lg:hidden" />
+            <div className="hidden w-px self-stretch bg-border lg:block" />
+            <div className="grid flex-1 gap-5 sm:grid-cols-3">
+              <SummaryItem label="Last synced" caption={`Latest transaction ${formatDate(sync.last_transaction_date)}`}>{whenOrNever(sync.last_synced_at)}</SummaryItem>
+              <SummaryItem
+                label="Latest statement"
+                caption={statement && <>Ending {formatDate(statement.statement_end_date)}{statement.payment_due_date && <><br />Due {formatDate(statement.payment_due_date)}{statement.minimum_payment && ` · min ${formatMoney(statement.minimum_payment)}`}</>}</>}
+              >
+                {statement ? <span className="num">{formatMoney(statement.statement_ending_balance)}</span> : <span className="font-normal text-muted-foreground">None entered</span>}
+              </SummaryItem>
+              <SummaryItem label="Books vs. statement" caption={statement && `Books show ${formatMoney(sync.book_balance_at_statement_date)} on that date`}>
+                {statement
+                  ? <span className={cn("num", matches ? "text-success" : "text-warning")}>{matches ? "Matches" : formatMoney(difference)}</span>
+                  : <span className="font-normal text-muted-foreground">—</span>}
+              </SummaryItem>
+            </div>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function StatementForm({ accountId, isCard, onSaved }) {
   const { notify } = useApp();
-  const [sync, setSync] = useState(initial);
   const empty = { statement_end_date: "", statement_ending_balance: "", payment_due_date: "", minimum_payment: "" };
   const [values, setValues] = useState(empty);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
-  const statement = sync.latest_statement;
-  const difference = sync.difference_vs_statement;
   const submit = async (event) => {
     event.preventDefault(); setSaving(true); setErrors({});
-    try { const response = await api(`/api/accounts/${accountId}/statements/`, { method: "POST", body: values }); setSync(response.sync); setValues(empty); notify("Statement balance saved."); }
+    try { const response = await api(`/api/accounts/${accountId}/statements/`, { method: "POST", body: values }); onSaved(response.sync); setValues(empty); notify("Statement balance saved."); }
     catch (error) { setErrors({ ...(error.fields || {}), __all__: error.message }); }
     finally { setSaving(false); }
   };
+  const set = (key) => (value) => setValues({ ...values, [key]: value });
   return (
-    <Card variant="outlined" sx={{ flex: 1, minWidth: 0 }}><CardContent>
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: canEdit ? 2 : 0 }}>
-        <Box><Typography variant="overline" color="text.secondary">Last synced</Typography><Typography sx={{ fontWeight: 600 }}>{formatDateTime(sync.last_synced_at)}</Typography><Typography variant="caption" color="text.secondary">Latest transaction {formatDate(sync.last_transaction_date)}</Typography></Box>
-        <Box><Typography variant="overline" color="text.secondary">Latest statement</Typography>{statement ? <><Typography sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{formatMoney(statement.statement_ending_balance)}</Typography><Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>Ending {formatDate(statement.statement_end_date)}</Typography>{statement.payment_due_date && <Typography variant="caption" color="text.secondary">Due {formatDate(statement.payment_due_date)}{statement.minimum_payment && ` · min ${formatMoney(statement.minimum_payment)}`}</Typography>}</> : <Typography color="text.secondary">None entered</Typography>}</Box>
-        <Box><Typography variant="overline" color="text.secondary">Book vs. statement</Typography>{statement ? <><Typography color={Number(difference) === 0 ? "success.main" : "warning.main"} sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{Number(difference) === 0 ? "Matches" : formatMoney(difference)}</Typography><Typography variant="caption" color="text.secondary">Books show {formatMoney(sync.book_balance_at_statement_date)} on that date</Typography></> : <Typography color="text.secondary">—</Typography>}</Box>
-      </Box>
-      {canEdit && <Box component="form" onSubmit={submit}>
-        {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
-        <Typography variant="subtitle2" sx={{ mb: 1 }}>Enter statement balance</Typography>
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: { sm: "flex-start" } }}>
-          <TextField required size="small" type="date" label="Statement end date" slotProps={{ inputLabel: { shrink: true } }} value={values.statement_end_date} onChange={(event) => setValues({ ...values, statement_end_date: event.target.value })} error={Boolean(fieldError(errors, "statement_end_date"))} helperText={fieldError(errors, "statement_end_date")} />
-          <TextField required size="small" label={isCard ? "Ending balance owed" : "Ending balance"} slotProps={{ htmlInput: { inputMode: "decimal" } }} value={values.statement_ending_balance} onChange={(event) => setValues({ ...values, statement_ending_balance: event.target.value })} error={Boolean(fieldError(errors, "statement_ending_balance"))} helperText={fieldError(errors, "statement_ending_balance")} />
-          {isCard && <TextField size="small" type="date" label="Payment due date" slotProps={{ inputLabel: { shrink: true } }} value={values.payment_due_date} onChange={(event) => setValues({ ...values, payment_due_date: event.target.value })} error={Boolean(fieldError(errors, "payment_due_date"))} helperText={fieldError(errors, "payment_due_date") || "Optional"} />}
-          {isCard && <TextField size="small" label="Minimum payment" slotProps={{ htmlInput: { inputMode: "decimal" } }} value={values.minimum_payment} onChange={(event) => setValues({ ...values, minimum_payment: event.target.value })} error={Boolean(fieldError(errors, "minimum_payment"))} helperText={fieldError(errors, "minimum_payment") || "Optional"} />}
-          <Button type="submit" variant="outlined" disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
-        </Stack>
-      </Box>}
-    </CardContent></Card>
+    <form onSubmit={submit}>
+      <Card>
+        <CardHeader title="Statement balance" description="Enter a statement to check the books against it." />
+        <CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+          {errors.__all__ && <Callout tone="danger" className="sm:col-span-2 xl:col-span-1">{errors.__all__}</Callout>}
+          <Field label="Statement end date" required error={fieldError(errors, "statement_end_date")}>
+            <DatePicker value={values.statement_end_date} onChange={set("statement_end_date")} />
+          </Field>
+          <Field label={isCard ? "Ending balance owed" : "Ending balance"} required error={fieldError(errors, "statement_ending_balance")}>
+            <Input inputMode="decimal" className="num" value={values.statement_ending_balance} onChange={(event) => set("statement_ending_balance")(event.target.value)} />
+          </Field>
+          {isCard && (
+            <Field label="Payment due date" optional error={fieldError(errors, "payment_due_date")}>
+              <DatePicker clearable value={values.payment_due_date} onChange={set("payment_due_date")} />
+            </Field>
+          )}
+          {isCard && (
+            <Field label="Minimum payment" optional error={fieldError(errors, "minimum_payment")}>
+              <Input inputMode="decimal" className="num" value={values.minimum_payment} onChange={(event) => set("minimum_payment")(event.target.value)} />
+            </Field>
+          )}
+        </CardContent>
+        <CardFooter className="justify-end">
+          <Button type="submit" loading={saving}>Save statement</Button>
+        </CardFooter>
+      </Card>
+    </form>
   );
 }
 
@@ -120,41 +297,92 @@ function ReminderPanel({ accountId, initial, canEdit, isAdmin }) {
     finally { setSaving(false); }
   };
   const available = channels.data?.channels || [];
+  const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
+
+  const body = (
+    <>
+      <CardContent className="space-y-4">
+        {channels.data && <SchedulerStatus scheduler={channels.data.scheduler} />}
+        {reminder?.upcoming?.length > 0 && (
+          <div>
+            <p className="mb-1.5 text-[13px] font-medium text-muted-foreground">Next reminders</p>
+            <ul className="space-y-1 text-sm">
+              {reminder.upcoming.map((item) => (
+                <li key={`${item.due_date}-${item.days_before}`}>
+                  <span className="font-medium">{formatDateTime(item.send_at)}</span>
+                  <span className="text-muted-foreground"> · {item.days_before === 0 ? "on" : `${plural(item.days_before, "day")} before`} the {formatDate(item.due_date)} due date{item.source === "statement" ? " (from statement)" : ""}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {reminder?.is_active && reminder.upcoming?.length === 0 && <Callout tone="info">No due dates in the next 75 days. Set a due day, or enter the next statement with its payment due date.</Callout>}
+        {canEdit && (
+          <>
+            {errors.__all__ && <Callout tone="danger">{errors.__all__}</Callout>}
+            {channels.data && available.length === 0 && (
+              <Callout tone="warning">
+                {isAdmin ? <>Add a Discord, Slack, or ntfy channel in <Link to="/settings/notifications/" className="font-medium text-primary hover:underline">Notification settings</Link> first.</> : "Ask an administrator to add a notification channel first."}
+              </Callout>
+            )}
+            <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-1">
+              <Field label="Due day of month" optional hint="Leave blank to use statement due dates only. 31 means the last day. A statement's due date replaces this for its month." error={fieldError(errors, "due_day")}>
+                <Input type="number" min={1} max={31} className="num" value={values.due_day} onChange={set("due_day")} />
+              </Field>
+              <Field label="Days before" required hint="For example 5, 1. Use 0 for the due date itself." error={fieldError(errors, "days_before")}>
+                <Input value={values.days_before} onChange={set("days_before")} />
+              </Field>
+              <Field label="Time" required error={fieldError(errors, "remind_at")}>
+                <Input type="time" className="num" value={values.remind_at} onChange={set("remind_at")} />
+              </Field>
+            </div>
+            {available.length > 0 && (
+              <fieldset>
+                <legend className="mb-2 text-sm font-medium">Send to</legend>
+                <div className="space-y-2">
+                  {available.map((channel) => (
+                    <CheckboxField
+                      key={channel.id}
+                      label={channel.name}
+                      description={`${channel.kind_label}${channel.is_active ? "" : " · off"}`}
+                      checked={values.channels.includes(channel.id)}
+                      onCheckedChange={() => toggleChannel(channel.id)}
+                    />
+                  ))}
+                </div>
+                {fieldError(errors, "channels") && <p className="mt-1.5 text-[13px] text-danger">{fieldError(errors, "channels")}</p>}
+              </fieldset>
+            )}
+            <SwitchField label="Send reminders" checked={values.is_active} onCheckedChange={(checked) => setValues({ ...values, is_active: checked })} />
+          </>
+        )}
+        {reminder?.recent?.length > 0 && (
+          <div>
+            {canEdit && <Separator className="mb-4" />}
+            <p className="mb-1.5 text-[13px] font-medium text-muted-foreground">Recent deliveries</p>
+            <ul className="space-y-1 text-[13px]">
+              {reminder.recent.map((item) => (
+                <li key={item.id} className={item.status === "failed" ? "text-danger" : "text-muted-foreground"}>
+                  {formatDateTime(item.at)} · {item.channel} · {item.status_label} for the {formatDate(item.due_date)} due date{item.error && item.status === "failed" ? ` — ${item.error}` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </CardContent>
+      {canEdit && <CardFooter className="justify-end"><Button type="submit" variant="primary" loading={saving}>Save reminder</Button></CardFooter>}
+    </>
+  );
+
   return (
-    <Card variant="outlined" sx={{ mb: 3 }}><CardContent>
-      <Typography variant="h2" sx={{ mb: 0.5 }}>Payment reminders</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Post a reminder before this card's payment is due. Use a recurring due day, a due date entered with each statement, or both: a statement's due date replaces the recurring one for that month.</Typography>
-      {channels.data && <SchedulerStatus scheduler={channels.data.scheduler} />}
-      {reminder?.upcoming?.length > 0 && <Box sx={{ mb: 2 }}>
-        <Typography variant="subtitle2" sx={{ mb: 0.5 }}>Next reminders</Typography>
-        {reminder.upcoming.map((item) => <Typography key={`${item.due_date}-${item.days_before}`} variant="body2">{formatDateTime(item.send_at)} — {item.days_before === 0 ? "on" : `${item.days_before} day${item.days_before === 1 ? "" : "s"} before`} the {formatDate(item.due_date)} due date{item.source === "statement" ? " (from statement)" : ""}</Typography>)}
-      </Box>}
-      {reminder?.is_active && reminder.upcoming?.length === 0 && <Alert severity="info" sx={{ mb: 2 }}>No due dates in the next 75 days. Set a due day, or enter the next statement with its payment due date.</Alert>}
-      {canEdit && <Box component="form" onSubmit={submit}>
-        {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
-        {channels.data && available.length === 0 && <Alert severity="warning" sx={{ mb: 2 }}>{isAdmin ? <>Add a Discord, Slack, or ntfy channel in <Link component={RouterLink} to="/settings/notifications/">Settings → Notifications</Link> first.</> : "Ask an administrator to add a notification channel first."}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2 }}>
-          <TextField size="small" type="number" label="Due day of month" value={values.due_day} onChange={(event) => setValues({ ...values, due_day: event.target.value })} slotProps={{ htmlInput: { min: 1, max: 31 } }} error={Boolean(fieldError(errors, "due_day"))} helperText={fieldError(errors, "due_day") || "Blank: use statement due dates only. 31 means the last day."} />
-          <TextField size="small" required label="Days before" value={values.days_before} onChange={(event) => setValues({ ...values, days_before: event.target.value })} error={Boolean(fieldError(errors, "days_before"))} helperText={fieldError(errors, "days_before") || "e.g. 5, 1 — 0 is the due date itself"} />
-          <TextField size="small" required type="time" label="Time" slotProps={{ inputLabel: { shrink: true } }} value={values.remind_at} onChange={(event) => setValues({ ...values, remind_at: event.target.value })} error={Boolean(fieldError(errors, "remind_at"))} helperText={fieldError(errors, "remind_at")} />
-        </Box>
-        {available.length > 0 && <Box sx={{ mt: 2 }}>
-          <Typography variant="subtitle2">Send to</Typography>
-          <FormGroup row>{available.map((channel) => <FormControlLabel key={channel.id} control={<Checkbox checked={values.channels.includes(channel.id)} onChange={() => toggleChannel(channel.id)} />} label={`${channel.name} (${channel.kind_label})${channel.is_active ? "" : " — off"}`} />)}</FormGroup>
-          {fieldError(errors, "channels") && <Typography variant="caption" color="error">{fieldError(errors, "channels")}</Typography>}
-        </Box>}
-        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mt: 2 }}>
-          <FormControlLabel control={<Switch checked={values.is_active} onChange={(event) => setValues({ ...values, is_active: event.target.checked })} />} label="Send reminders" />
-          <Button type="submit" variant="contained" disabled={saving}>{saving ? "Saving…" : "Save reminder"}</Button>
-        </Stack>
-      </Box>}
-      {reminder?.recent?.length > 0 && <><Divider sx={{ my: 2 }} /><Typography variant="subtitle2" sx={{ mb: 0.5 }}>Recent deliveries</Typography>
-        {reminder.recent.map((item) => <Typography key={item.id} variant="body2" color={item.status === "failed" ? "error" : "text.secondary"}>{formatDateTime(item.at)} · {item.channel} · {item.status_label} for the {formatDate(item.due_date)} due date{item.error && item.status === "failed" ? ` — ${item.error}` : ""}</Typography>)}</>}
-    </CardContent></Card>
+    <Card>
+      <CardHeader title="Payment reminders" description="Get a reminder before this card's payment is due." />
+      {canEdit ? <form onSubmit={submit}>{body}</form> : body}
+    </Card>
   );
 }
 
-const IMPORT_STATUS = { ok: ["Up to date", "success"], due: ["Import due", "warning"], overdue: ["Import overdue", "error"] };
+const IMPORT_STATUS = { ok: ["Up to date", "success"], due: ["Import due", "warning"], overdue: ["Import overdue", "danger"] };
 
 function ImportReminderPanel({ accountId, initial, canEdit }) {
   const { notify } = useApp();
@@ -170,33 +398,60 @@ function ImportReminderPanel({ accountId, initial, canEdit }) {
     finally { setSaving(false); }
   };
   const current = reminder.current;
-  const [statusLabel, statusColor] = IMPORT_STATUS[current?.status] || ["Off", "default"];
+  const [statusLabel, statusTone] = IMPORT_STATUS[current?.status] || ["Off", "neutral"];
   const monthly = values.schedule === "monthly";
+  const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
+
+  const body = (
+    <>
+      <CardContent className="space-y-4">
+        {current && (
+          <p className="text-sm text-foreground">
+            {current.due_date ? `${current.status === "ok" ? "Next statement expected" : "Statement expected"} ${formatDate(current.due_date)}.` : "Never imported, so it's due now."}
+            {current.status !== "ok" && current.suggested_start_date && <span className="text-muted-foreground"> Download from {formatDate(current.suggested_start_date)}.</span>}
+          </p>
+        )}
+        {canEdit && (
+          <>
+            {errors.__all__ && <Callout tone="danger">{errors.__all__}</Callout>}
+            <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-1">
+              <Field label="Schedule">
+                <Select value={values.schedule} onChange={set("schedule")}>
+                  <option value="monthly">Monthly</option>
+                  <option value="every_n_days">Every N days</option>
+                </Select>
+              </Field>
+              {monthly
+                ? (
+                  <Field label="Day of month" required hint="Usually the day after the statement closes. 31 means the last day." error={fieldError(errors, "day_of_month")}>
+                    <Input type="number" min={1} max={31} className="num" value={values.day_of_month} onChange={set("day_of_month")} />
+                  </Field>
+                ) : (
+                  <Field label="Days since last import" required error={fieldError(errors, "every_days")}>
+                    <Input type="number" min={1} max={365} className="num" value={values.every_days} onChange={set("every_days")} />
+                  </Field>
+                )}
+              <Field label="Grace days" required hint="Before it shows as overdue." error={fieldError(errors, "grace_days")}>
+                <Input type="number" min={0} max={60} className="num" value={values.grace_days} onChange={set("grace_days")} />
+              </Field>
+            </div>
+            <SwitchField label="Remind me to import" checked={values.reminder_enabled} onCheckedChange={(checked) => setValues({ ...values, reminder_enabled: checked })} />
+          </>
+        )}
+      </CardContent>
+      {canEdit && <CardFooter className="justify-end"><Button type="submit" variant="primary" loading={saving}>Save reminder</Button></CardFooter>}
+    </>
+  );
+
   return (
-    <Card variant="outlined" sx={{ mb: 3 }}><CardContent>
-      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 0.5 }}><Typography variant="h2">Import reminders</Typography><Chip size="small" color={statusColor} variant={current?.status === "ok" ? "outlined" : "filled"} label={statusLabel} /></Stack>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Set when this account's next statement is expected. When it arrives and hasn't been imported, the account shows on the dashboard under Statements to import. Any completed import clears it.</Typography>
-      {current && <Typography variant="body2" sx={{ mb: 2 }}>
-        {current.due_date ? `${current.status === "ok" ? "Next statement expected" : "Statement expected"} ${formatDate(current.due_date)}.` : "Never imported, so it's due now."}
-        {current.status !== "ok" && current.suggested_start_date && ` Download from ${formatDate(current.suggested_start_date)}.`}
-      </Typography>}
-      {canEdit && <Box component="form" onSubmit={submit}>
-        {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2 }}>
-          <TextField select size="small" label="Schedule" value={values.schedule} onChange={(event) => setValues({ ...values, schedule: event.target.value })}>
-            <MenuItem value="monthly">Monthly</MenuItem><MenuItem value="every_n_days">Every N days</MenuItem>
-          </TextField>
-          {monthly
-            ? <TextField size="small" required type="number" label="Day of month" value={values.day_of_month} onChange={(event) => setValues({ ...values, day_of_month: event.target.value })} slotProps={{ htmlInput: { min: 1, max: 31 } }} error={Boolean(fieldError(errors, "day_of_month"))} helperText={fieldError(errors, "day_of_month") || "Usually the day after the statement closes. 31 means the last day."} />
-            : <TextField size="small" required type="number" label="Days since last import" value={values.every_days} onChange={(event) => setValues({ ...values, every_days: event.target.value })} slotProps={{ htmlInput: { min: 1, max: 365 } }} error={Boolean(fieldError(errors, "every_days"))} helperText={fieldError(errors, "every_days")} />}
-          <TextField size="small" required type="number" label="Grace days" value={values.grace_days} onChange={(event) => setValues({ ...values, grace_days: event.target.value })} slotProps={{ htmlInput: { min: 0, max: 60 } }} error={Boolean(fieldError(errors, "grace_days"))} helperText={fieldError(errors, "grace_days") || "Before it shows as overdue"} />
-        </Box>
-        <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", mt: 2 }}>
-          <FormControlLabel control={<Switch checked={values.reminder_enabled} onChange={(event) => setValues({ ...values, reminder_enabled: event.target.checked })} />} label="Remind me to import" />
-          <Button type="submit" variant="contained" disabled={saving}>{saving ? "Saving…" : "Save reminder"}</Button>
-        </Stack>
-      </Box>}
-    </CardContent></Card>
+    <Card>
+      <CardHeader
+        title="Import reminders"
+        description="Flags this account on the dashboard when a statement is waiting to be imported."
+        action={<Badge tone={statusTone} dot={current?.status && current.status !== "ok"}>{statusLabel}</Badge>}
+      />
+      {canEdit ? <form onSubmit={submit}>{body}</form> : body}
+    </Card>
   );
 }
 
@@ -213,24 +468,56 @@ export function AccountForm() {
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   useEffect(() => { if (editing && detail.data?.account) { const account = detail.data.account; setValues({ code: account.code, name: account.name, type: account.type, subtype: account.subtype, description: account.description, is_active: account.is_active }); } }, [editing, detail.data]);
-  if (editing && detail.loading) return <PageLoading title="Edit account" />;
+  const accountName = detail.data?.account.name;
+  const crumbs = [{ label: "Accounts", to: "/accounts/" }, ...(editing ? [{ label: accountName || "Account", to: `/accounts/${id}/` }, { label: "Edit" }] : [{ label: "New account" }])];
+  if (editing && detail.loading) return <Page title="Edit account" crumbs={crumbs} width="narrow"><LoadingState rows={4} /></Page>;
   const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
   const submit = async (event) => { event.preventDefault(); setSaving(true); setErrors({}); try { const response = await api(editing ? `/api/accounts/${id}/` : "/api/accounts/", { method: "POST", body: values }); await refreshOptions(); notify(`Account ${editing ? "updated" : "created"}.`); navigate(`/accounts/${response.account.id || id}/`); } catch (error) { setErrors({ ...(error.fields || {}), __all__: error.message }); } finally { setSaving(false); } };
   const subtypes = options?.choices.account_subtypes.filter((item) => subtypeTypes[item.value] === values.type) || [];
+  const changeType = (event) => {
+    const type = event.target.value;
+    const first = options?.choices.account_subtypes.find((item) => subtypeTypes[item.value] === type);
+    setValues({ ...values, type, subtype: first?.value || "" });
+  };
   return (
-    <Page title={editing ? `Edit ${detail.data?.account.name || "account"}` : "New account"} eyebrow="Chart of accounts" crumbs={[{ label: "Accounts", to: "/accounts/" }, ...(editing ? [{ label: detail.data?.account.name, to: `/accounts/${id}/` }, { label: "Edit" }] : [{ label: "New account" }])]}>
-      <Paper component="form" onSubmit={submit} variant="outlined" sx={{ p: { xs: 2, sm: 3 }, maxWidth: 760 }}>
-        {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)" }, gap: 2 }}>
-          <TextField required label="Code" value={values.code} onChange={set("code")} error={Boolean(fieldError(errors, "code"))} helperText={fieldError(errors, "code")} />
-          <TextField required label="Name" value={values.name} onChange={set("name")} error={Boolean(fieldError(errors, "name"))} helperText={fieldError(errors, "name")} />
-          <TextField required select label="Type" value={values.type} onChange={(event) => { const type = event.target.value; const first = options?.choices.account_subtypes.find((item) => subtypeTypes[item.value] === type); setValues({ ...values, type, subtype: first?.value || "" }); }}>{options?.choices.account_types.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</TextField>
-          <TextField select label="Subtype" value={values.subtype} onChange={set("subtype")} error={Boolean(fieldError(errors, "subtype"))} helperText={fieldError(errors, "subtype")}><MenuItem value="">No subtype</MenuItem>{subtypes.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</TextField>
-          <TextField multiline minRows={3} label="Description" value={values.description} onChange={set("description")} sx={{ gridColumn: { sm: "1 / -1" } }} />
-          <FormControlLabel control={<Switch checked={values.is_active} onChange={(event) => setValues({ ...values, is_active: event.target.checked })} />} label="Active account" />
-        </Box>
-        <FormActions saving={saving} submitLabel="Save account" cancelTo={editing ? `/accounts/${id}/` : "/accounts/"} />
-      </Paper>
+    <Page title={editing ? `Edit ${accountName || "account"}` : "New account"} crumbs={crumbs} width="narrow">
+      <form onSubmit={submit}>
+        <Card>
+          <CardContent className="grid gap-4 pt-5 sm:grid-cols-2">
+            {errors.__all__ && <Callout tone="danger" className="sm:col-span-2">{errors.__all__}</Callout>}
+            <Field label="Code" required error={fieldError(errors, "code")}>
+              <Input className="num" value={values.code} onChange={set("code")} />
+            </Field>
+            <Field label="Name" required error={fieldError(errors, "name")}>
+              <Input value={values.name} onChange={set("name")} />
+            </Field>
+            <Field label="Type" required error={fieldError(errors, "type")}>
+              <Select value={values.type} onChange={changeType}>
+                {options?.choices.account_types.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </Select>
+            </Field>
+            <Field label="Subtype" error={fieldError(errors, "subtype")}>
+              <Select value={values.subtype} onChange={set("subtype")}>
+                <option value="">No subtype</option>
+                {subtypes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </Select>
+            </Field>
+            <Field label="Description" optional className="sm:col-span-2" error={fieldError(errors, "description")}>
+              <Textarea rows={3} value={values.description} onChange={set("description")} />
+            </Field>
+            <SwitchField
+              className="sm:col-span-2"
+              label="Active account"
+              checked={values.is_active}
+              onCheckedChange={(checked) => setValues({ ...values, is_active: checked })}
+            />
+          </CardContent>
+          <CardFooter className="justify-end">
+            <Button asChild><Link to={editing ? `/accounts/${id}/` : "/accounts/"}>Cancel</Link></Button>
+            <Button type="submit" variant="primary" loading={saving}>Save account</Button>
+          </CardFooter>
+        </Card>
+      </form>
     </Page>
   );
 }

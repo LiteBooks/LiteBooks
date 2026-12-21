@@ -1,20 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link as RouterLink, useLocation, useNavigate, useParams } from "react-router-dom";
-import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider,
-  FormControlLabel, IconButton, Link, MenuItem, Paper, Stack, Switch, TextField, Tooltip, Typography,
-} from "@mui/material";
-import AddRounded from "@mui/icons-material/AddRounded";
-import AttachFileRounded from "@mui/icons-material/AttachFileRounded";
-import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
-import EditRounded from "@mui/icons-material/EditRounded";
-import PostAddRounded from "@mui/icons-material/PostAddRounded";
-import RestoreRounded from "@mui/icons-material/RestoreRounded";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowLeftRight, History, MoreHorizontal, Paperclip, Pencil, Plus, RotateCcw, Rows3, Trash2, X } from "lucide-react";
 import { api, formDataFrom } from "../api";
-import { DataTable, DateField, ErrorState, fieldError, formatDate, formatMoney, FormActions, LoadingState, localToday, Page, PageLoading, useApiData } from "../components/Common";
+import { ErrorState, fieldError, formatDate, formatDateTime, formatMoney, LoadingState, localToday, Money, useApiData } from "../components/Common";
 import { useApp } from "../context";
+import { cn } from "@/lib/utils";
+import { easeOut } from "@/lib/motion";
+import {
+  Badge, Button, Callout, Card, CardContent, CardHeader, Combobox, ConfirmDialog, DataTable, DatePicker,
+  DescriptionList, EmptyState, Field, FooterCell, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Page,
+  SearchInput, Section, Select, Textarea, Toolbar, Tooltip,
+} from "@/components/ui";
 
 const blankLine = () => ({ account_id: "", description: "", debit: "", credit: "", owner_id: "" });
+const blankFilters = { q: "", account: "", source: "", start: "", end: "", deleted: "" };
+
+function accountOptions(accounts) {
+  return accounts.map((item) => ({ value: String(item.id), label: `${item.code} · ${item.name}`, group: item.type_label }));
+}
 
 function DeleteDialog({ entry, onClose, onDeleted }) {
   const { refreshOptions, notify } = useApp();
@@ -31,15 +35,42 @@ function DeleteDialog({ entry, onClose, onDeleted }) {
     } catch (error) { notify(error.message, "error"); } finally { setDeleting(false); }
   };
   return (
-    <Dialog open={Boolean(entry)} onClose={onClose} fullWidth maxWidth="xs">
-      <DialogTitle>Delete {entry?.number}?</DialogTitle>
-      <DialogContent>
-        <DialogContentText>This takes the transaction off the books, so it stops counting towards every balance and report. The entry is kept in the change history and can be restored.</DialogContentText>
-        <TextField label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} fullWidth sx={{ mt: 2 }} helperText="Optional. Stored with the deletion in the audit history." />
-      </DialogContent>
-      <DialogActions><Button onClick={onClose} color="inherit">Cancel</Button><Button onClick={remove} variant="contained" color="error" disabled={deleting}>Delete transaction</Button></DialogActions>
-    </Dialog>
+    <ConfirmDialog
+      open={Boolean(entry)}
+      onOpenChange={(open) => !open && onClose()}
+      title={`Delete ${entry?.number}?`}
+      description="It stops counting towards every balance and report. The entry stays in the change history and can be restored."
+      confirmLabel="Delete transaction"
+      loading={deleting}
+      onConfirm={remove}
+    >
+      <Field label="Reason" optional hint="Stored with the deletion in the audit history.">
+        <Input value={reason} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+    </ConfirmDialog>
   );
+}
+
+function RowActions({ row, onDelete }) {
+  const navigate = useNavigate();
+  if (!row.can_edit && !row.can_delete) return null;
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${row.number}`}><MoreHorizontal /></Button>
+      </MenuTrigger>
+      <MenuContent>
+        {row.can_edit && <MenuItem icon={Pencil} onSelect={() => navigate(row.edit_url)}>{row.source === "general" ? "Edit transaction" : `Edit ${row.source_label.toLowerCase()}`}</MenuItem>}
+        {row.can_edit && row.can_delete && <MenuSeparator />}
+        {row.can_delete && <MenuItem icon={Trash2} tone="danger" onSelect={() => onDelete(row)}>Delete</MenuItem>}
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function toQuery(filters) {
+  const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+  return params.toString() ? `?${params}` : "";
 }
 
 export function TransactionsList() {
@@ -50,31 +81,91 @@ export function TransactionsList() {
   const [query, setQuery] = useState(location.search);
   const { data, loading, error, reload } = useApiData(`/api/transactions/${query}`, [query]);
   const [confirm, setConfirm] = useState(null);
-  const apply = (event) => { event.preventDefault(); const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)); const value = params.toString() ? `?${params}` : ""; history.replaceState({}, "", `/transactions/${value}`); setQuery(value); };
-  const clear = () => { setFilters({ q: "", account: "", source: "", start: "", end: "", deleted: "" }); history.replaceState({}, "", "/transactions/"); setQuery(""); };
+  // Filters apply as they change; typing in search waits for a pause.
+  useEffect(() => {
+    const value = toQuery(filters);
+    if (value === query) return undefined;
+    const timer = setTimeout(() => {
+      history.replaceState({}, "", `/transactions/${value}`);
+      setQuery(value);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [filters]);
+  const set = (key) => (value) => setFilters((current) => ({ ...current, [key]: value }));
+  const filtered = Object.values(filters).some(Boolean);
+  const canEdit = session.permissions.edit_books;
+  const accounts = useMemo(() => accountOptions(options?.accounts || []), [options]);
+
   return (
-    <Page title="All transactions" eyebrow="General journal" crumbs={[{ label: "Transactions" }]} actions={session.permissions.edit_books && <><Button component={RouterLink} to="/transactions/new/split/" variant="outlined" startIcon={<PostAddRounded />}>Split entry</Button><Button component={RouterLink} to="/transactions/new/" variant="contained" startIcon={<AddRounded />}>New transaction</Button></>}>
-      <Paper component="form" variant="outlined" onSubmit={apply} sx={{ p: 2, mb: 2 }}>
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "minmax(220px, 1.5fr) 1fr", lg: "minmax(240px, 1.4fr) repeat(5, minmax(130px, .7fr)) auto" }, gap: 1.5, alignItems: "center" }}>
-          <TextField label="Search" value={filters.q} onChange={(event) => setFilters({ ...filters, q: event.target.value })} placeholder="Number, description, or contact" />
-          <TextField select label="Account" value={filters.account} onChange={(event) => setFilters({ ...filters, account: event.target.value })}><MenuItem value="">All accounts</MenuItem>{options?.accounts.map((item) => <MenuItem key={item.id} value={item.id}>{item.display_name}</MenuItem>)}</TextField>
-          <TextField select label="Source" value={filters.source} onChange={(event) => setFilters({ ...filters, source: event.target.value })}><MenuItem value="">All sources</MenuItem>{options?.choices.entry_sources.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</TextField>
-          <DateField label="From" value={filters.start} onChange={(value) => setFilters({ ...filters, start: value })} />
-          <DateField label="Through" value={filters.end} onChange={(value) => setFilters({ ...filters, end: value })} />
-          <TextField select label="Deleted" value={filters.deleted} onChange={(event) => setFilters({ ...filters, deleted: event.target.value })}><MenuItem value="">Hidden</MenuItem><MenuItem value="only">Deleted only</MenuItem><MenuItem value="all">Included</MenuItem></TextField>
-          <Stack direction="row" spacing={1}><Button type="submit" variant="outlined">Filter</Button><Button onClick={clear} color="inherit">Clear</Button></Stack>
-        </Box>
-      </Paper>
-      {loading ? <LoadingState /> : error ? <ErrorState error={error} /> : <DataTable rows={data.entries} emptyTitle="No matching transactions" columns={[
-        { key: "date", label: "Date", render: (row) => formatDate(row.date) },
-        { key: "number", label: "Entry", render: (row) => <Box><Link sx={{ fontWeight: 700 }} component={RouterLink} to={`/transactions/${row.id}/`}>{row.number}</Link>{row.version > 1 && <Typography sx={{ display: "block" }} variant="caption" color="text.secondary">Version {row.version}</Typography>}{row.is_deleted && <Chip size="small" label="Deleted" color="error" variant="outlined" sx={{ mt: 0.25 }} />}</Box> },
-        { key: "description", label: "Description", sx: { minWidth: 220 }, render: (row) => <Box><Typography variant="body2">{row.description}</Typography>{row.linked_entry && <Typography variant="caption" color="text.secondary">Linked to {row.linked_entry.number}</Typography>}</Box> },
-        { key: "accounts", label: "Accounts", sx: { minWidth: 170 }, render: (row) => <Stack>{row.accounts.map((name, index) => <Typography key={`${name}-${index}`} variant="caption" color="text.secondary">{name}</Typography>)}</Stack> },
-        { key: "contact", label: "Contact", render: (row) => row.contact?.name || "—" },
-        { key: "source", label: "Source", render: (row) => <Chip size="small" label={row.source_label} variant="outlined" /> },
-        { key: "total", label: "Amount", align: "right", render: (row) => <Typography color={row.is_deleted ? "text.disabled" : "text.primary"} sx={{ fontWeight: 600, fontVariantNumeric: "tabular-nums", textDecoration: row.is_deleted ? "line-through" : "none" }}>{formatMoney(row.total)}</Typography> },
-        ...(session.permissions.edit_books ? [{ key: "actions", label: "", align: "right", render: (row) => <Stack sx={{ justifyContent: "flex-end" }} direction="row">{row.can_edit && <Tooltip title={row.source === "general" ? "Edit transaction" : `Edit ${row.source_label.toLowerCase()}`}><IconButton size="small" component={RouterLink} to={row.edit_url} aria-label={`Edit ${row.number}`}><EditRounded fontSize="small" /></IconButton></Tooltip>}{row.can_delete && <Tooltip title="Delete transaction"><IconButton size="small" aria-label={`Delete ${row.number}`} onClick={() => setConfirm(row)}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip>}</Stack> }] : []),
-      ]} />}
+    <Page
+      title="Transactions"
+      description="Every entry in the general journal."
+      actions={canEdit && <>
+        <Button asChild><Link to="/transactions/new/split/"><Rows3 />Split entry</Link></Button>
+        <Button asChild variant="primary"><Link to="/transactions/new/"><Plus />New transaction</Link></Button>
+      </>}
+    >
+      <Toolbar end={filtered && <Button variant="ghost" size="sm" onClick={() => setFilters(blankFilters)}><X />Clear filters</Button>}>
+        <SearchInput value={filters.q} onChange={set("q")} placeholder="Number, description, or contact" aria-label="Search transactions" className="sm:w-64" />
+        <Combobox options={accounts} value={filters.account} onChange={set("account")} placeholder="All accounts" searchPlaceholder="Search accounts…" allowClear clearLabel="All accounts" aria-label="Account" className="w-full sm:w-56" />
+        <div className="w-full sm:w-40">
+          <Select aria-label="Source" value={filters.source} onChange={(event) => set("source")(event.target.value)}>
+            <option value="">All sources</option>
+            {options?.choices.entry_sources.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </Select>
+        </div>
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+          <DatePicker value={filters.start} onChange={set("start")} placeholder="From" clearable aria-label="From date" className="sm:w-40" />
+          <DatePicker value={filters.end} onChange={set("end")} placeholder="Through" clearable aria-label="Through date" className="sm:w-40" />
+        </div>
+        <div className="w-full sm:w-40">
+          <Select aria-label="Deleted transactions" value={filters.deleted} onChange={(event) => set("deleted")(event.target.value)}>
+            <option value="">Hide deleted</option>
+            <option value="only">Deleted only</option>
+            <option value="all">Include deleted</option>
+          </Select>
+        </div>
+      </Toolbar>
+
+      {loading && !data ? <LoadingState /> : error ? <ErrorState error={error} /> : (
+        <DataTable
+          className={cn("transition-opacity", loading && "opacity-60")}
+          rows={data.entries}
+          rowHref={(row) => `/transactions/${row.id}/`}
+          empty={filtered
+            ? <EmptyState icon={ArrowLeftRight} title="No matching transactions" description="Try a different search or clear the filters." action={<Button size="sm" onClick={() => setFilters(blankFilters)}>Clear filters</Button>} />
+            : <EmptyState icon={ArrowLeftRight} title="No transactions yet" description="Record your first transaction or import a bank statement." action={canEdit && <Button asChild variant="primary" size="sm"><Link to="/transactions/new/">New transaction</Link></Button>} />}
+          columns={[
+            { key: "date", label: "Date", render: (row) => <span className="whitespace-nowrap text-muted-foreground">{formatDate(row.date)}</span> },
+            {
+              key: "number", label: "Entry", render: (row) => (
+                <div className="whitespace-nowrap">
+                  <Link to={`/transactions/${row.id}/`} className="font-medium text-foreground hover:text-primary">{row.number}</Link>
+                  {row.is_deleted && <Badge tone="danger" className="ml-2">Deleted</Badge>}
+                  {row.version > 1 && <p className="text-xs text-muted-foreground">Version {row.version}</p>}
+                </div>
+              ),
+            },
+            {
+              key: "description", label: "Description", className: "min-w-[14rem] max-w-[24rem]", render: (row) => (
+                <div className="min-w-0">
+                  <p className="truncate">{row.description}</p>
+                  <p className="truncate text-[13px] text-muted-foreground">
+                    {[row.contact?.name, row.linked_entry && `Linked to ${row.linked_entry.number}`].filter(Boolean).join(" · ") || row.source_label}
+                  </p>
+                </div>
+              ),
+            },
+            {
+              key: "accounts", label: "Accounts", headerClassName: "hidden xl:table-cell", className: "hidden xl:table-cell max-w-[16rem]",
+              render: (row) => <div className="text-[13px] text-muted-foreground">{row.accounts.map((name, index) => <p key={`${name}-${index}`} className="truncate">{name}</p>)}</div>,
+            },
+            { key: "source", label: "Source", headerClassName: "hidden xl:table-cell", className: "hidden xl:table-cell whitespace-nowrap text-muted-foreground", render: (row) => row.source_label },
+            { key: "total", label: "Amount", align: "right", render: (row) => <Money value={row.total} className={cn("font-medium", row.is_deleted && "text-subtle-foreground line-through")} /> },
+            ...(canEdit ? [{ key: "actions", label: <span className="sr-only">Actions</span>, align: "right", className: "w-12 py-1.5", render: (row) => <RowActions row={row} onDelete={setConfirm} /> }] : []),
+          ]}
+        />
+      )}
       {confirm && <DeleteDialog entry={confirm} onClose={() => setConfirm(null)} onDeleted={reload} />}
     </Page>
   );
@@ -86,7 +177,7 @@ export function TransactionDetail() {
   const { data, loading, error, reload } = useApiData(`/api/transactions/${id}/`, [id]);
   const [confirm, setConfirm] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  if (loading) return <PageLoading title="Transaction" />;
+  if (loading && !data) return <Page title="Transaction" crumbs={[{ label: "Transactions", to: "/transactions/" }, { label: "Loading…" }]}><LoadingState rows={4} /></Page>;
   if (error) return <Page title="Transaction" crumbs={[{ label: "Transactions", to: "/transactions/" }, { label: "Unavailable" }]}><ErrorState error={error} /></Page>;
   const entry = data.entry;
   const restore = async () => {
@@ -98,32 +189,172 @@ export function TransactionDetail() {
       await reload();
     } catch (restoreError) { notify(restoreError.message, "error"); } finally { setRestoring(false); }
   };
+  const totals = entry.lines.reduce((sum, line) => ({ debit: sum.debit + Number(line.debit || 0), credit: sum.credit + Number(line.credit || 0) }), { debit: 0, credit: 0 });
+  const canEdit = session.permissions.edit_books;
+
   return (
-    <Page title={entry.number} eyebrow={`${entry.source_label} · ${entry.status_label}`} subtitle={entry.description} crumbs={[{ label: "Transactions", to: "/transactions/" }, { label: entry.number }]} actions={session.permissions.edit_books && <>
-      {entry.can_edit && <Button component={RouterLink} to={entry.edit_url} variant="outlined" startIcon={<EditRounded />}>{entry.source === "general" ? "Edit transaction" : `Edit ${entry.source_label.toLowerCase()}`}</Button>}
-      {entry.can_delete && <Button color="error" variant="outlined" startIcon={<DeleteOutlineRounded />} onClick={() => setConfirm(true)}>Delete</Button>}
-      {entry.is_deleted && <Button variant="contained" startIcon={<RestoreRounded />} disabled={restoring} onClick={restore}>Restore</Button>}
-    </>}>
-      {entry.is_deleted && <Alert severity="warning" sx={{ mb: 3 }}>This transaction was deleted{entry.deleted_by && ` by ${entry.deleted_by}`} on {formatDate(entry.deleted_at, { month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}. It is kept for the record but no longer affects any balance or report.{entry.deleted_reason && <Box component="span" sx={{ display: "block", mt: 0.5 }}>Reason: {entry.deleted_reason}</Box>}</Alert>}
-      <Paper variant="outlined" sx={{ mb: 3 }}><Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", lg: "repeat(4, 1fr)" } }}>{[
-        ["Date", formatDate(entry.date, { month: "long", day: "numeric", year: "numeric" })], ["Contact", entry.contact?.name || "—"], ["Version", entry.version], ["Created by", entry.created_by],
-      ].map(([label, value], index) => <Box key={label} sx={{ p: 2, borderRight: { lg: index < 3 ? 1 : 0 }, borderBottom: { xs: index < 3 ? 1 : 0, lg: 0 }, borderColor: "divider" }}><Typography variant="overline" color="text.secondary">{label}</Typography><Typography>{value}</Typography></Box>)}</Box></Paper>
-      {entry.linked_entry && <Alert severity="info" sx={{ mb: 3 }}>Linked to <Link component={RouterLink} to={`/transactions/${entry.linked_entry.id}/`}>{entry.linked_entry.number}</Link></Alert>}
-      {entry.memo && <Paper variant="outlined" sx={{ p: 2, mb: 3, borderLeft: 3, borderLeftColor: "secondary.main" }}><Typography variant="overline" color="text.secondary">Memo</Typography><Typography sx={{ whiteSpace: "pre-wrap" }}>{entry.memo}</Typography></Paper>}
-      <Typography variant="h2" sx={{ mb: 1.5 }}>Journal entry</Typography>
-      <DataTable rows={entry.lines} columns={[
-        { key: "account", label: "Account", sx: { minWidth: 180 }, render: (row) => <Link component={RouterLink} to={`/accounts/${row.account.id}/`}>{row.account.display_name}</Link> },
-        { key: "description", label: "Description", render: (row) => row.description || "—" },
-        { key: "owner", label: "Owner", render: (row) => row.owner?.name || "—" },
-        { key: "debit", label: "Debit", align: "right", render: (row) => Number(row.debit) ? formatMoney(row.debit) : "—" },
-        { key: "credit", label: "Credit", align: "right", render: (row) => Number(row.credit) ? formatMoney(row.credit) : "—" },
-      ]} />
-      {entry.attachments.length > 0 && <Box sx={{ mt: 3 }}><Typography variant="h2" sx={{ mb: 1.5 }}>Attachments</Typography><Stack sx={{ flexWrap: "wrap" }} direction="row" spacing={1} useFlexGap>{entry.attachments.map((item) => <Button key={item.id} component="a" href={item.download_url} variant="outlined" startIcon={<AttachFileRounded />}>{item.name}</Button>)}</Stack></Box>}
-      {data.audits.length > 0 && <Box sx={{ mt: 3 }}><Typography variant="h2" sx={{ mb: 1.5 }}>Change history</Typography><Stack divider={<Divider flexItem />} component={Paper} variant="outlined">{data.audits.map((item) => <Stack key={item.id} direction={{ xs: "column", sm: "row" }} sx={{ justifyContent: "space-between", p: 1.5 }}><Typography sx={{ fontWeight: 600, textTransform: "capitalize" }}>{item.action}</Typography><Typography variant="body2" color="text.secondary">{formatDate(item.created_at)} by {item.actor}</Typography></Stack>)}</Stack></Box>}
+    <Page
+      title={entry.number}
+      description={entry.description}
+      meta={<>
+        <span>{entry.source_label}</span>
+        <span aria-hidden="true" className="text-subtle-foreground">·</span>
+        {entry.is_deleted ? <Badge tone="danger" dot>{entry.status_label}</Badge> : <span>{entry.status_label}</span>}
+      </>}
+      crumbs={[{ label: "Transactions", to: "/transactions/" }, { label: entry.number }]}
+      actions={canEdit && <>
+        {entry.can_delete && <Button variant="danger-ghost" onClick={() => setConfirm(true)}><Trash2 />Delete</Button>}
+        {entry.can_edit && <Button asChild><Link to={entry.edit_url}><Pencil />{entry.source === "general" ? "Edit transaction" : `Edit ${entry.source_label.toLowerCase()}`}</Link></Button>}
+        {entry.is_deleted && <Button variant="primary" loading={restoring} onClick={restore}><RotateCcw />Restore</Button>}
+      </>}
+    >
+      <div className="space-y-6">
+        {entry.is_deleted && (
+          <Callout tone="warning" title={`Deleted${entry.deleted_by ? ` by ${entry.deleted_by}` : ""} on ${formatDateTime(entry.deleted_at)}`}>
+            It is kept for the record but no longer affects any balance or report.
+            {entry.deleted_reason && <span className="mt-1 block">Reason: {entry.deleted_reason}</span>}
+          </Callout>
+        )}
+
+        <Card>
+          <CardContent className="pt-5">
+            <DescriptionList columns={4} items={[
+              ["Date", formatDate(entry.date, { month: "long", day: "numeric", year: "numeric" })],
+              ["Contact", entry.contact?.name || "—"],
+              ["Version", entry.version],
+              ["Created by", entry.created_by],
+              entry.linked_entry && ["Linked entry", <Link key="linked" to={`/transactions/${entry.linked_entry.id}/`} className="text-primary hover:underline">{entry.linked_entry.number}</Link>],
+            ]} />
+            {entry.memo && (
+              <div className="mt-5 border-t border-border pt-4">
+                <p className="text-[13px] text-muted-foreground">Memo</p>
+                <p className="mt-0.5 text-sm whitespace-pre-wrap text-foreground">{entry.memo}</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Section title="Journal entry">
+          <DataTable
+            rows={entry.lines}
+            getKey={(row) => row.id ?? `${row.account.id}-${row.debit}-${row.credit}-${row.description}`}
+            columns={[
+              { key: "account", label: "Account", className: "min-w-[12rem]", render: (row) => <Link to={`/accounts/${row.account.id}/`} className="font-medium hover:text-primary">{row.account.display_name}</Link> },
+              { key: "description", label: "Description", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => row.description || "—" },
+              { key: "owner", label: "Owner", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => row.owner?.name || "—" },
+              { key: "debit", label: "Debit", align: "right", render: (row) => Number(row.debit) ? <Money value={row.debit} /> : <span className="text-subtle-foreground">—</span> },
+              { key: "credit", label: "Credit", align: "right", render: (row) => Number(row.credit) ? <Money value={row.credit} /> : <span className="text-subtle-foreground">—</span> },
+            ]}
+            footer={
+              <tr>
+                <FooterCell>Total</FooterCell>
+                <FooterCell className="hidden md:table-cell" />
+                <FooterCell className="hidden md:table-cell" />
+                <FooterCell align="right">{formatMoney(totals.debit)}</FooterCell>
+                <FooterCell align="right">{formatMoney(totals.credit)}</FooterCell>
+              </tr>
+            }
+          />
+        </Section>
+
+        {entry.attachments.length > 0 && (
+          <Section title="Attachments">
+            <div className="flex flex-wrap gap-2">
+              {entry.attachments.map((item) => <Button key={item.id} asChild><a href={item.download_url}><Paperclip />{item.name}</a></Button>)}
+            </div>
+          </Section>
+        )}
+
+        {data.audits.length > 0 && (
+          <Section title="Change history">
+            <Card>
+              <ul className="divide-y divide-border">
+                {data.audits.map((item) => (
+                  <li key={item.id} className="flex flex-col gap-0.5 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <span className="flex items-center gap-2.5 text-sm font-medium"><History className="size-4 text-subtle-foreground" />{item.action.charAt(0).toUpperCase() + item.action.slice(1)}</span>
+                    <span className="text-[13px] text-muted-foreground sm:pl-4">{formatDateTime(item.created_at)} by {item.actor}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          </Section>
+        )}
+      </div>
       {confirm && <DeleteDialog entry={entry} onClose={() => setConfirm(false)} onDeleted={reload} />}
     </Page>
   );
 }
+
+/** The split-entry editor: a grid of journal lines with a live balance check. */
+function LinesEditor({ lines, onChange, accounts, owners, error }) {
+  const setLine = (index, key, value) => onChange(lines.map((line, lineIndex) => lineIndex === index ? { ...line, [key]: value } : line));
+  const remove = (index) => onChange(lines.filter((_, lineIndex) => lineIndex !== index));
+  const debit = lines.reduce((sum, line) => sum + Number(line.debit || 0), 0);
+  const credit = lines.reduce((sum, line) => sum + Number(line.credit || 0), 0);
+  const difference = Math.round((debit - credit) * 100) / 100;
+  const balanced = difference === 0 && debit > 0;
+  const grid = "xl:grid xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1.2fr)_minmax(0,1fr)_7.5rem_7.5rem_2rem] xl:items-center xl:gap-2";
+
+  return (
+    <div>
+      <div className={cn("hidden px-5 pb-2 text-[13px] font-medium text-muted-foreground", grid)}>
+        <span>Account</span><span>Description</span><span>Owner</span><span className="text-right">Debit</span><span className="text-right">Credit</span><span />
+      </div>
+      <ul className="divide-y divide-border border-y border-border">
+        <AnimatePresence initial={false}>
+          {lines.map((line, index) => (
+            <motion.li
+              key={line.key}
+              layout="position"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto", transition: { duration: 0.22, ease: easeOut } }}
+              exit={{ opacity: 0, height: 0, transition: { duration: 0.16 } }}
+              className="overflow-hidden"
+            >
+              <div className={cn("grid grid-cols-2 gap-2 px-5 py-3 xl:py-2", grid)}>
+                <div className="col-span-2 xl:col-span-1">
+                  <Combobox options={accounts} value={line.account_id === "" ? "" : String(line.account_id)} onChange={(value) => setLine(index, "account_id", value)} placeholder="Choose account" searchPlaceholder="Search accounts…" aria-label={`Line ${index + 1} account`} />
+                </div>
+                <Input className="col-span-2 xl:col-span-1" value={line.description} onChange={(event) => setLine(index, "description", event.target.value)} placeholder="Description" aria-label={`Line ${index + 1} description`} />
+                <div className="col-span-2 xl:col-span-1">
+                  <Combobox options={owners} value={line.owner_id === "" ? "" : String(line.owner_id)} onChange={(value) => setLine(index, "owner_id", value)} placeholder="No owner" searchPlaceholder="Search owners…" allowClear clearLabel="No owner" emptyText="No owners" aria-label={`Line ${index + 1} owner`} />
+                </div>
+                <Input type="number" min={0} step={0.01} inputMode="decimal" className="num text-right" value={line.debit} onChange={(event) => setLine(index, "debit", event.target.value)} placeholder="Debit" aria-label={`Line ${index + 1} debit`} />
+                <Input type="number" min={0} step={0.01} inputMode="decimal" className="num text-right" value={line.credit} onChange={(event) => setLine(index, "credit", event.target.value)} placeholder="Credit" aria-label={`Line ${index + 1} credit`} />
+                <div className="col-span-2 flex justify-end xl:col-span-1">
+                  <Tooltip content="Remove line">
+                    <span>
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove line ${index + 1}`} disabled={lines.length <= 2} onClick={() => remove(index)}><X /></Button>
+                    </span>
+                  </Tooltip>
+                </div>
+              </div>
+            </motion.li>
+          ))}
+        </AnimatePresence>
+      </ul>
+      <div className={cn("flex flex-col gap-3 bg-surface-2/50 px-5 py-3 sm:flex-row sm:items-center", grid)}>
+        <div className="xl:col-span-3 flex flex-wrap items-center gap-3">
+          <Button type="button" size="sm" onClick={() => onChange([...lines, { ...blankLine(), key: nextKey() }])}><Plus />Add line</Button>
+          {balanced
+            ? <Badge tone="success" dot>Balanced</Badge>
+            : <Badge tone="danger" dot>{debit === 0 && credit === 0 ? "Enter amounts" : `Out of balance by ${formatMoney(Math.abs(difference))}`}</Badge>}
+        </div>
+        <div className="flex justify-between gap-4 text-sm font-semibold sm:ml-auto sm:justify-end xl:contents">
+          <span className="num text-right"><span className="mr-2 font-normal text-muted-foreground xl:hidden">Debits</span>{formatMoney(debit)}</span>
+          <span className="num text-right"><span className="mr-2 font-normal text-muted-foreground xl:hidden">Credits</span>{formatMoney(credit)}</span>
+          <span className="hidden xl:block" />
+        </div>
+      </div>
+      {error && <p className="px-5 pt-2 text-[13px] text-danger">{error}</p>}
+    </div>
+  );
+}
+
+let lineKey = 0;
+const nextKey = () => `line-${++lineKey}`;
+const keyed = (line) => ({ ...line, key: nextKey() });
+const unkeyed = (lines) => lines.map(({ key, ...line }) => line);
 
 export function TransactionForm() {
   const { id } = useParams();
@@ -134,60 +365,110 @@ export function TransactionForm() {
   const split = editing || location.pathname.includes("/split/");
   const detail = useApiData(editing ? `/api/transactions/${id}/` : null, [id]);
   const params = new URLSearchParams(location.search);
-  const [values, setValues] = useState({ mode: split ? "split" : "quick", date: localToday(), description: "", amount: "", debit_account_id: params.get("side") === "debit" ? params.get("account") || "" : "", credit_account_id: params.get("side") === "credit" ? params.get("account") || "" : "", contact_id: "", linked_entry_id: "", memo: "", lines: [blankLine(), blankLine()] });
+  const [values, setValues] = useState({ mode: split ? "split" : "quick", date: localToday(), description: "", amount: "", debit_account_id: params.get("side") === "debit" ? params.get("account") || "" : "", credit_account_id: params.get("side") === "credit" ? params.get("account") || "" : "", contact_id: "", linked_entry_id: "", memo: "", lines: [keyed(blankLine()), keyed(blankLine())] });
   const [file, setFile] = useState(null);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
   useEffect(() => {
     if (editing && detail.data?.entry) {
       const entry = detail.data.entry;
-      setValues({ mode: "split", date: entry.date, description: entry.description, amount: entry.total, debit_account_id: "", credit_account_id: "", contact_id: entry.contact?.id || "", linked_entry_id: entry.linked_entry?.id || "", memo: entry.memo, lines: entry.lines.map((line) => ({ account_id: line.account.id, description: line.description, debit: Number(line.debit) ? line.debit : "", credit: Number(line.credit) ? line.credit : "", owner_id: line.owner?.id || "" })) });
+      setValues({ mode: "split", date: entry.date, description: entry.description, amount: entry.total, debit_account_id: "", credit_account_id: "", contact_id: entry.contact?.id || "", linked_entry_id: entry.linked_entry?.id || "", memo: entry.memo, lines: entry.lines.map((line) => keyed({ account_id: line.account.id, description: line.description, debit: Number(line.debit) ? line.debit : "", credit: Number(line.credit) ? line.credit : "", owner_id: line.owner?.id || "" })) });
     }
   }, [editing, detail.data]);
-  if (editing && detail.loading) return <PageLoading title="Edit transaction" />;
+
+  const activeAccounts = useMemo(() => accountOptions(options?.accounts.filter((item) => item.is_active) || []), [options]);
+  const owners = useMemo(() => (options?.contacts.filter((item) => item.kind === "owner" && item.is_active) || []).map((item) => ({ value: String(item.id), label: item.name })), [options]);
+  const contacts = useMemo(() => (options?.contacts.filter((item) => item.is_active) || []).map((item) => ({ value: String(item.id), label: item.name, group: item.kind_label })), [options]);
+  const entries = useMemo(() => (options?.entries.filter((item) => String(item.id) !== String(id)) || []).map((item) => ({ value: String(item.id), label: `${item.number} · ${item.description}` })), [options, id]);
+
+  const crumbs = [{ label: "Transactions", to: "/transactions/" }, ...(editing ? [{ label: detail.data?.entry.number || "Transaction", to: `/transactions/${id}/` }, { label: "Edit" }] : [{ label: split ? "New split entry" : "New transaction" }])];
+  const title = editing ? `Edit ${detail.data?.entry.number || "transaction"}` : split ? "New split transaction" : "New transaction";
+  if (editing && detail.loading) return <Page title="Edit transaction" crumbs={crumbs} width="medium"><LoadingState rows={4} /></Page>;
+
   const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
-  const setLine = (index, key, value) => setValues({ ...values, lines: values.lines.map((line, lineIndex) => lineIndex === index ? { ...line, [key]: value } : line) });
+  const setValue = (key) => (value) => setValues({ ...values, [key]: value });
   const submit = async (event) => {
     event.preventDefault(); setSaving(true); setErrors({});
     try {
-      const data = formDataFrom(values, file);
+      const data = formDataFrom({ ...values, lines: unkeyed(values.lines) }, file);
       const response = await api(editing ? `/api/transactions/${id}/` : "/api/transactions/", { method: "POST", body: data });
       await refreshOptions(); notify(`Transaction ${response.entry.number} ${editing ? "updated" : "posted"}.`); navigate(`/transactions/${response.entry.id}/`);
     } catch (error) { setErrors({ ...(error.fields || {}), __all__: error.message }); } finally { setSaving(false); }
   };
-  const activeAccounts = options?.accounts.filter((item) => item.is_active) || [];
-  const owners = options?.contacts.filter((item) => item.kind === "owner" && item.is_active) || [];
-  const title = editing ? `Edit ${detail.data?.entry.number || "transaction"}` : split ? "New split transaction" : "New transaction";
+
   return (
-    <Page title={title} eyebrow="General journal" crumbs={[{ label: "Transactions", to: "/transactions/" }, ...(editing ? [{ label: detail.data?.entry.number, to: `/transactions/${id}/` }, { label: "Edit" }] : [{ label: split ? "New split entry" : "New transaction" }])]} actions={!editing && <Button component={RouterLink} to={split ? "/transactions/new/" : "/transactions/new/split/"} variant="outlined">{split ? "Use simple entry" : "Use split entry"}</Button>}>
-      <Paper component="form" onSubmit={submit} variant="outlined" sx={{ p: { xs: 2, sm: 3 }, maxWidth: split ? 1120 : 820 }}>
-        {errors.__all__ && <Alert severity="error" sx={{ mb: 2 }}>{errors.__all__}</Alert>}
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)" }, gap: 2 }}>
-          <DateField required label="Date" value={values.date} onChange={(value) => setValues({ ...values, date: value })} error={Boolean(fieldError(errors, "date"))} helperText={fieldError(errors, "date")} />
-          <TextField select label="Contact" value={values.contact_id} onChange={set("contact_id")}><MenuItem value="">None</MenuItem>{options?.contacts.filter((item) => item.is_active).map((item) => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}</TextField>
-          <TextField required label="Description" value={values.description} onChange={set("description")} error={Boolean(fieldError(errors, "description"))} helperText={fieldError(errors, "description")} sx={{ gridColumn: { sm: "1 / -1" } }} />
-          {!split && <><TextField required label="Amount" type="number" value={values.amount} onChange={set("amount")} error={Boolean(fieldError(errors, "amount"))} helperText={fieldError(errors, "amount")} slotProps={{ htmlInput: { min: 0.01, step: 0.01 } }} /><Box />
-            <TextField required select label="Debit account" value={values.debit_account_id} onChange={set("debit_account_id")}><MenuItem value="">Choose account</MenuItem>{activeAccounts.map((item) => <MenuItem key={item.id} value={item.id}>{item.display_name}</MenuItem>)}</TextField>
-            <TextField required select label="Credit account" value={values.credit_account_id} onChange={set("credit_account_id")}><MenuItem value="">Choose account</MenuItem>{activeAccounts.map((item) => <MenuItem key={item.id} value={item.id}>{item.display_name}</MenuItem>)}</TextField></>}
-          <TextField select label="Linked entry" value={values.linked_entry_id} onChange={set("linked_entry_id")} helperText="Use when this settles or relates to an earlier entry."><MenuItem value="">None</MenuItem>{options?.entries.filter((item) => String(item.id) !== String(id)).map((item) => <MenuItem key={item.id} value={item.id}>{item.number} · {item.description}</MenuItem>)}</TextField>
-          <TextField multiline minRows={2} label="Memo" value={values.memo} onChange={set("memo")} />
-        </Box>
-        {split && <Box sx={{ mt: 3 }}>
-          <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", mb: 1 }}><Typography variant="h2">Journal lines</Typography><Button variant="outlined" size="small" startIcon={<AddRounded />} onClick={() => setValues({ ...values, lines: [...values.lines, blankLine()] })}>Add line</Button></Stack>
-          <Stack spacing={1.5}>{values.lines.map((line, index) => <Paper key={index} variant="outlined" sx={{ p: 1.5 }}><Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", lg: "minmax(210px, 1.3fr) minmax(180px, 1fr) 120px 120px minmax(150px, .8fr) 40px" }, gap: 1.25, alignItems: "start" }}>
-            <TextField required select label="Account" value={line.account_id} onChange={(event) => setLine(index, "account_id", event.target.value)} sx={{ gridColumn: { xs: "1 / -1", lg: "auto" } }}><MenuItem value="">Choose account</MenuItem>{activeAccounts.map((item) => <MenuItem key={item.id} value={item.id}>{item.display_name}</MenuItem>)}</TextField>
-            <TextField label="Line description" value={line.description} onChange={(event) => setLine(index, "description", event.target.value)} sx={{ gridColumn: { xs: "1 / -1", lg: "auto" } }} />
-            <TextField label="Debit" type="number" value={line.debit} onChange={(event) => setLine(index, "debit", event.target.value)} slotProps={{ htmlInput: { min: 0, step: 0.01 } }} />
-            <TextField label="Credit" type="number" value={line.credit} onChange={(event) => setLine(index, "credit", event.target.value)} slotProps={{ htmlInput: { min: 0, step: 0.01 } }} />
-            <TextField select label="Owner" value={line.owner_id} onChange={(event) => setLine(index, "owner_id", event.target.value)} sx={{ gridColumn: { xs: "1 / -1", lg: "auto" } }}><MenuItem value="">None</MenuItem>{owners.map((item) => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}</TextField>
-            <Tooltip title="Remove line"><span><IconButton aria-label="Remove line" disabled={values.lines.length <= 2} onClick={() => setValues({ ...values, lines: values.lines.filter((_, lineIndex) => lineIndex !== index) })}><DeleteOutlineRounded /></IconButton></span></Tooltip>
-          </Box></Paper>)}</Stack>
-        </Box>}
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ alignItems: { xs: "stretch", sm: "center" }, justifyContent: "space-between", mt: 3 }}>
-          <Button component="label" variant="outlined" startIcon={<AttachFileRounded />}>{file ? file.name : "Add attachment"}<input hidden type="file" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] || null)} /></Button>
-          <FormActions saving={saving} submitLabel={editing ? "Save changes" : "Post transaction"} cancelTo={editing ? `/transactions/${id}/` : "/transactions/"} />
-        </Stack>
-      </Paper>
+    <Page
+      title={title}
+      crumbs={crumbs}
+      width={split ? "default" : "medium"}
+      actions={!editing && <Button asChild variant="ghost"><Link to={split ? "/transactions/new/" : "/transactions/new/split/"}>{split ? "Use simple entry" : <><Rows3 />Use split entry</>}</Link></Button>}
+    >
+      <form onSubmit={submit} className="space-y-6">
+        {errors.__all__ && <Callout tone="danger">{errors.__all__}</Callout>}
+        <Card>
+          <CardHeader title="Details" />
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <Field label="Date" required error={fieldError(errors, "date")}>
+              <DatePicker required value={values.date} onChange={setValue("date")} />
+            </Field>
+            <Field label="Contact" optional>
+              <Combobox options={contacts} value={values.contact_id === "" ? "" : String(values.contact_id)} onChange={setValue("contact_id")} placeholder="None" searchPlaceholder="Search contacts…" allowClear clearLabel="None" />
+            </Field>
+            <Field label="Description" required error={fieldError(errors, "description")} className="sm:col-span-2">
+              <Input value={values.description} onChange={set("description")} required />
+            </Field>
+            {!split && <>
+              <Field label="Amount" required error={fieldError(errors, "amount")}>
+                <Input type="number" inputMode="decimal" min={0.01} step={0.01} className="num" value={values.amount} onChange={set("amount")} required />
+              </Field>
+              <div className="hidden sm:block" />
+              <Field label="Debit account" required error={fieldError(errors, "debit_account_id")} hint="Where the money goes.">
+                <Combobox required options={activeAccounts} value={values.debit_account_id} onChange={setValue("debit_account_id")} placeholder="Choose account" searchPlaceholder="Search accounts…" />
+              </Field>
+              <Field label="Credit account" required error={fieldError(errors, "credit_account_id")} hint="Where the money comes from.">
+                <Combobox required options={activeAccounts} value={values.credit_account_id} onChange={setValue("credit_account_id")} placeholder="Choose account" searchPlaceholder="Search accounts…" />
+              </Field>
+            </>}
+            <Field label="Linked entry" optional hint="Use when this settles or relates to an earlier entry.">
+              <Combobox options={entries} value={values.linked_entry_id === "" ? "" : String(values.linked_entry_id)} onChange={setValue("linked_entry_id")} placeholder="None" searchPlaceholder="Search entries…" allowClear clearLabel="None" />
+            </Field>
+            <Field label="Memo" optional>
+              <Textarea rows={2} className="min-h-9" value={values.memo} onChange={set("memo")} />
+            </Field>
+            <Field label="Attachment" optional hint="PDF or image." className="sm:col-span-2">
+              <AttachmentPicker file={file} onChange={setFile} />
+            </Field>
+          </CardContent>
+        </Card>
+
+        {split && (
+          <Card className="overflow-hidden">
+            <CardHeader title="Journal lines" description="Debits must equal credits before the entry can post." />
+            <LinesEditor lines={values.lines} onChange={(lines) => setValues((current) => ({ ...current, lines }))} accounts={activeAccounts} owners={owners} error={fieldError(errors, "lines")} />
+          </Card>
+        )}
+
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button asChild><Link to={editing ? `/transactions/${id}/` : "/transactions/"}>Cancel</Link></Button>
+          <Button type="submit" variant="primary" loading={saving}>{editing ? "Save changes" : "Post transaction"}</Button>
+        </div>
+      </form>
     </Page>
+  );
+}
+
+function AttachmentPicker({ file, onChange, id, ...aria }) {
+  const input = useRef(null);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button id={id} type="button" {...aria} onClick={() => input.current?.click()}><Paperclip />{file ? "Replace file" : "Choose file"}</Button>
+      {file && (
+        <span className="inline-flex min-w-0 items-center gap-1.5 rounded-md bg-accent py-1 pr-1 pl-2.5 text-sm">
+          <span className="truncate">{file.name}</span>
+          <button type="button" aria-label="Remove attachment" onClick={() => { onChange(null); if (input.current) input.current.value = ""; }} className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-surface hover:text-foreground"><X className="size-3.5" /></button>
+        </span>
+      )}
+      <input ref={input} hidden type="file" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => onChange(event.target.files?.[0] || null)} />
+    </div>
   );
 }
