@@ -135,6 +135,14 @@ LiteBooks has a built-in [Model Context Protocol](https://modelcontextprotocol.i
 
 Every import and edit goes through the normal posting rules: entries must balance, closed months reject changes, and the audit history records who made each change. Each imported row stores a reference, so importing an overlapping statement again skips the rows that are already on the books. Revoke a token from **AI access** at any time.
 
+### Owner money on bank statements
+
+Owner contributions, draws, loans, and loan repayments that appear on a bank or cash statement can be imported as owner activity. The assistant tags the row with the owner and the kind of activity, and LiteBooks posts it exactly as **New owner activity** would, so owner balances, capital accounts, and partner allocations include it. The row's reference is stored with it, so re-importing the statement does not book the money twice.
+
+If the activity was already entered by hand, the statement row is linked to it instead of being posted again. The match needs the same bank or cash account, the same amount and direction to the cent, a date within the transfer match window (**Settings > Statement imports**), and an open month. When two entries fit, the assistant asks which one it is.
+
+Owner activity entered before the statement was imported shows **Not linked** on the **Owners** page. Use the link button on that row to enter the statement row by hand. Nothing new is posted; the row is just skipped when that statement is imported later. Existing owner activity is never linked automatically.
+
 ## Credit card payment reminders
 
 LiteBooks can post a reminder to Discord, Slack, an [ntfy](https://ntfy.sh) topic, or any JSON webhook before a credit card payment is due.

@@ -21,7 +21,7 @@ from .partnership import capital_account_rollforward, delete_interest, end_inter
 from .permissions import ROLE_LEVEL, user_role
 from .reporting import account_rows, aging, balance_sheet, income_statement, owner_balances, trial_balance
 from .services import can_delete_entry, can_edit_document, create_document, create_entry, create_owner_activity, create_payment, delete_entry, record_audit, restore_entry, update_document, update_entry, update_owner_activity
-from . import founder, reminders, transfers, updates
+from . import founder, owner_links, reminders, transfers, updates
 from .sync import is_synced_account, record_statement_balance, sync_status
 
 
@@ -573,16 +573,37 @@ def owners_api(request):
         for owner in Contact.objects.filter(kind=Contact.Kind.OWNER, is_active=True):
             rows.setdefault(owner.pk, {"owner": owner, "contributions": Decimal("0.00"), "draws": Decimal("0.00"), "owed": Decimal("0.00")})
         rows = sorted(rows.values(), key=lambda row: row["owner"].name)
-        activities = OwnerActivity.objects.select_related("owner", "journal_entry")[:50]
+        activities = list(owner_links.activities_queryset()[:50])
+        links = owner_links.statement_links(activities)
         return JsonResponse({
             "owners": [{"owner": contact_json(row["owner"]), "contributions": money(row["contributions"]), "draws": money(row["draws"]), "owed": money(row["owed"])} for row in rows],
-            "activities": [{"id": item.pk, "date": item.journal_entry.date.isoformat(), "owner": contact_json(item.owner), "kind": item.kind, "kind_label": item.get_kind_display(), "amount": money(item.amount), "entry": {"id": item.journal_entry_id, "number": item.journal_entry.number}, "can_edit": not item.journal_entry.is_deleted} for item in activities],
+            "activities": [owner_activity_row(item, links[item.pk]) for item in activities],
         })
     if ROLE_LEVEL[user_role(request.user)] < ROLE_LEVEL[UserProfile.Role.BOOKKEEPER]:
         return JsonResponse({"error": "Bookkeeper access is required."}, status=403)
     data = request_data(request)
     activity = create_owner_activity(user=request.user, **owner_activity_fields(request, data))
     return JsonResponse({"entry_id": activity.journal_entry_id}, status=201)
+
+
+def owner_activity_row(activity, links):
+    entry = activity.journal_entry
+    cash = owner_links.cash_account(activity)
+    return {
+        "id": activity.pk,
+        "date": entry.date.isoformat(),
+        "owner": contact_json(activity.owner),
+        "kind": activity.kind,
+        "kind_label": activity.get_kind_display(),
+        "amount": money(activity.amount),
+        "entry": {"id": activity.journal_entry_id, "number": entry.number},
+        "can_edit": not entry.is_deleted,
+        "cash_account": {"id": cash.pk, "display_name": str(cash)} if cash else None,
+        # Signed as the bank row shows it, to prefill the link form.
+        "statement_amount": money(owner_links.statement_amount(activity, cash.pk)) if cash else None,
+        "statement_links": links,
+        "linked_to_statement": bool(cash and any(link["account_id"] == cash.pk for link in links)),
+    }
 
 
 def owner_activity_fields(request, data):
@@ -614,6 +635,7 @@ def owner_activity_json(activity):
         "cash_account": account_json(cash.account) if cash else None,
         "offset_account": account_json(offset.account) if offset else None,
         "entry": {"id": entry.pk, "number": entry.number, "is_deleted": entry.is_deleted},
+        "statement_links": owner_links.statement_links([activity])[activity.pk],
     }
 
 
@@ -626,6 +648,31 @@ def owner_activity_api(request, pk):
         return JsonResponse({"error": "Bookkeeper access is required."}, status=403)
     activity = update_owner_activity(activity=activity, user=request.user, **owner_activity_fields(request, request_data(request)))
     return JsonResponse({"entry_id": activity.journal_entry_id})
+
+
+@api_view(methods=("POST",), minimum_role=UserProfile.Role.BOOKKEEPER)
+def owner_activity_link_api(request, pk):
+    """Link an owner activity to its bank or cash statement row by hand. Posts nothing."""
+    activity = get_object_or_404(owner_links.activities_queryset(), pk=pk)
+    data = request_data(request)
+    try:
+        occurrence = int(data.get("occurrence") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError({"occurrence": "Enter a whole number."}) from exc
+    dry_run = str(data.get("dry_run", "")).lower() in ("1", "true", "yes", "on") or data.get("dry_run") is True
+    with transaction.atomic():
+        linked = owner_links.link_to_statement_row(
+            activity=activity,
+            statement_account=Account.objects.get(pk=data.get("statement_account_id")),
+            row_date=date_value(data.get("date")),
+            description=data.get("description", ""),
+            amount=owner_links.statement_row_amount(data.get("amount")),
+            reference=data.get("reference", ""),
+            occurrence=occurrence,
+            user=request.user,
+            dry_run=dry_run,
+        )
+    return JsonResponse({"dry_run": dry_run, "import_ref": linked["import_ref"], "warnings": linked["warnings"], "statement_links": owner_links.statement_links([activity])[activity.pk]})
 
 
 @api_view()

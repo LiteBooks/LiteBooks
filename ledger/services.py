@@ -17,6 +17,7 @@ from .models import (
     JournalLine,
     OwnerActivity,
     Payment,
+    TransactionImportRef,
 )
 
 
@@ -487,7 +488,13 @@ def owner_activity_snapshot(activity):
 
 
 @transaction.atomic
-def create_owner_activity(*, owner, kind, activity_date, amount, cash_account, offset_account, user, memo="", attachment=None):
+def create_owner_activity(*, owner, kind, activity_date, amount, cash_account, offset_account, user, memo="", attachment=None, import_ref=""):
+    """Post an owner contribution, draw, loan, or repayment.
+
+    import_ref, when given, is the bank or cash statement row this activity
+    was imported from; it is stored for cash_account the same way imported
+    transfers store theirs, so re-importing the statement skips the row.
+    """
     amount = Decimal(amount)
     lines = owner_activity_lines(owner=owner, kind=kind, amount=amount, cash_account=cash_account, offset_account=offset_account)
     entry = create_entry(
@@ -499,7 +506,10 @@ def create_owner_activity(*, owner, kind, activity_date, amount, cash_account, o
         contact=owner,
         source=JournalEntry.Source.OWNER,
         attachment=attachment,
+        import_ref=import_ref,
     )
+    if import_ref:
+        TransactionImportRef.objects.create(entry=entry, account=cash_account, import_ref=import_ref)
     activity = OwnerActivity.objects.create(owner=owner, kind=kind, amount=amount, journal_entry=entry)
     record_audit(user, "created", activity, after=owner_activity_snapshot(activity))
     return activity
