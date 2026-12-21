@@ -98,7 +98,14 @@ def sync_status(account):
         "latest_statement": statement_json(statement) if statement else None,
         "book_balance_at_statement_date": money(at_statement),
         "difference_vs_statement": money(at_statement - statement.statement_ending_balance) if statement else None,
+        **import_reminder_fields(account),
     }
+
+
+def import_reminder_fields(account):
+    from .import_reminders import status_fields
+
+    return status_fields(account)
 
 
 def synced_accounts():

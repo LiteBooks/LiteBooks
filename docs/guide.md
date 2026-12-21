@@ -157,6 +157,21 @@ LiteBooks can post a reminder to Discord, Slack, an [ntfy](https://ntfy.sh) topi
 
 The scheduler runs inside the `web` container and checks once a minute. If LiteBooks was down at a reminder's time, it posts the most recent missed reminder when it comes back, as long as the due date has not passed. Set `LITEBOOKS_REMINDERS_ENABLED=false` in `.env` to turn it off. When running LiteBooks outside Docker, start it with `python manage.py send_reminders --loop`.
 
+## Statement import reminders
+
+Set when each bank or credit card statement is expected, and LiteBooks shows the account under **Statements to import** on the dashboard once it's due and hasn't been imported. Each one shows the expected date, how many days behind the books are, and the date to start the next download from: the day after the latest imported transaction. Starting earlier can book rows that have no bank reference twice. **Import now** shows that date range and a request you can copy to your AI assistant.
+
+Any completed import clears the reminder, even one that adds no new rows.
+
+On each bank, cash, or credit card account page, under **Import reminders**, choose a schedule:
+
+- **Monthly** on a day of the month, usually the day after the statement closes. The 31st means the last day of shorter months.
+- **Every N days** since the last import.
+
+You can also ask your AI assistant to set it, for example "the Sample Card statement closes on the 5th, remind me to import it". It uses `set_import_reminder`, and `list_import_reminders` shows what's due.
+
+**Grace days** sets how long an account shows as due before it turns overdue. Bank and credit card accounts are on by default, every 30 days with 3 grace days. Cash accounts are off until turned on.
+
 ## Update LiteBooks
 
 LiteBooks updates itself from the web interface. Sign in as an owner and open

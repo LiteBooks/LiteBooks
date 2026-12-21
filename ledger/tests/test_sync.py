@@ -134,6 +134,8 @@ class SyncStatusTests(McpTestCase):
             "account_id": self.bank.pk, "code": "1000", "name": "Checking",
             "last_synced_at": None, "last_transaction_date": None, "book_balance": "0.00",
             "latest_statement": None, "book_balance_at_statement_date": None, "difference_vs_statement": None,
+            # Added with import reminders: never synced is due, and there is no transaction to start after.
+            "reminder_status": "due", "suggested_start_date": None,
         })
 
     def test_only_bank_and_card_accounts_are_listed(self):
