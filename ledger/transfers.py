@@ -28,6 +28,7 @@ legacy ref belongs to is told.
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -69,6 +70,24 @@ def settings_json(found=None):
 
 
 # -- Import refs -----------------------------------------------------------------
+
+
+def normalized(text):
+    return " ".join(text.lower().split())
+
+
+def statement_import_ref(statement_account, row, occurrence=0):
+    """The ref a statement row is stored under. row needs date, amount (signed
+    Decimal), and description, and optionally the bank's own reference.
+
+    Rows with a bank reference are keyed on it. Others are fingerprinted, and
+    identical rows on the same day (two coffees) are told apart by occurrence,
+    their order among identical rows in the statement.
+    """
+    if row.get("reference"):
+        return f"{statement_account.pk}:r:{str(row['reference']).strip()[:100]}"
+    fingerprint = f"{row['date']}|{row['amount']:.2f}|{normalized(row['description'])}|{occurrence}"
+    return f"{statement_account.pk}:h:{sha256(fingerprint.encode()).hexdigest()[:32]}"
 
 
 def legacy_ref_account_id(ref):

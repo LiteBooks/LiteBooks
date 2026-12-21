@@ -60,7 +60,7 @@ from .permissions import ROLE_LEVEL, user_role
 from .reporting import aging, balance_sheet, income_statement, owner_balances, trial_balance
 from .apps import PROCESS_STARTED_AT
 from .sync import is_synced_account, mark_synced, sync_status, synced_accounts
-from . import founder, transfers
+from . import founder, owner_links, transfers
 from .services import (
     create_document,
     create_entry,
@@ -93,7 +93,7 @@ Adjusting, accrual, reclassification, and depreciation entries are posted with c
 
 Invoices (money owed to the business) and bills (money it owes) are documents: create them with create_document, never as journal entries, and record what is paid against them with record_payment. Each posts its own journal entry, so the ledger, the document's status, and the aging report stay in step.
 
-Money moving between an owner and the business (equity contributions, draws, loans to the business, and loan repayments) is recorded with record_owner_activity, which tags the owner so owner_balances stays right.
+Money moving between an owner and the business (equity contributions, draws, loans to the business, and loan repayments) is recorded with record_owner_activity, which tags the owner so owner_balances stays right. When that money shows up on a bank statement being imported, give the row owner_id and owner_activity_kind instead, so it is posted as owner activity and tied to its statement row. A row that matches owner activity already recorded comes back matched_owner_activity and is linked rather than posted again; resolve ambiguous_owner_activity like ambiguous_transfer, and ask the user about possible_owner_activity warnings. list_unlinked_owner_activity shows owner activity with no statement row yet, and link_owner_activity_to_statement ties one to its row by hand (dry run first, then only with the user's approval).
 
 For partnership tax work, ownership percentages over time come from list_owner_interests and ownership_as_of. partner_allocation_report splits income among owners when ownership changes mid-year, and capital_account_rollforward builds each owner's capital account. Ownership is entered in the web app only, and allocations are reports: they are never posted to the ledger.
 
@@ -456,24 +456,18 @@ IMPORT_ROW = {
         "contact_id": {"type": "integer"},
         "memo": {"type": "string"},
         "reference": {"type": "string", "description": "The bank's own transaction id, if the CSV has one. Otherwise LiteBooks fingerprints the row."},
-        "match_transaction_id": {"type": "integer", "description": "Resolves an ambiguous_transfer: link the row to this existing transfer (one of its candidate_transaction_ids) instead of posting a new transaction."},
-        "force_new": {"type": "boolean", "description": "Resolves an ambiguous_transfer or a wrong match: post the row as a new transaction without looking for an existing transfer."},
+        "match_transaction_id": {"type": "integer", "description": "Resolves an ambiguous_transfer or ambiguous_owner_activity: link the row to this existing transaction (one of its candidate_transaction_ids) instead of posting a new one."},
+        "force_new": {"type": "boolean", "description": "Resolves an ambiguous_transfer, an ambiguous_owner_activity, or a wrong match: post the row as a new transaction without looking for an existing one to link."},
+        "owner_id": {"type": "integer", "description": "For owner money: the owner contact (kind owner) the row belongs to. Give with owner_activity_kind; the row is then posted as owner activity tagged to this owner, exactly as record_owner_activity would."},
+        "owner_activity_kind": {"type": "string", "enum": OwnerActivity.Kind.values, "description": "With owner_id. contribution (money in, category an owner_contribution account), draw (money out, owner_draw account), loan_in (money in, owner_loan_payable account), or loan_repayment (money out, owner_loan_payable account, no more than the business owes the owner). Bank and cash statements only."},
     },
     "required": ["date", "description", "amount", "category_account_id"],
     "additionalProperties": False,
 }
 
 
-def normalized(text):
-    return " ".join(text.lower().split())
-
-
-def import_ref(statement_account, row, occurrence):
-    if row.get("reference"):
-        return f"{statement_account.pk}:r:{str(row['reference']).strip()[:100]}"
-    # Identical rows on the same day (two coffees) are told apart by their order in the statement.
-    fingerprint = f"{row['date']}|{row['amount']:.2f}|{normalized(row['description'])}|{occurrence}"
-    return f"{statement_account.pk}:h:{sha256(fingerprint.encode()).hexdigest()[:32]}"
+normalized = transfers.normalized
+import_ref = transfers.statement_import_ref
 
 
 def possible_duplicates(statement_account, row, batch_refs):
@@ -491,6 +485,19 @@ def transfer_ref(entry):
     return {"id": entry.pk, "number": entry.number, "date": entry.date.isoformat(), "description": entry.description}
 
 
+def owner_activity_candidate(activity):
+    entry = activity.journal_entry
+    return {
+        "owner_activity_id": activity.pk,
+        "transaction_id": entry.pk,
+        "number": entry.number,
+        "date": entry.date.isoformat(),
+        "owner": {"id": activity.owner_id, "name": activity.owner.name},
+        "kind": activity.kind,
+        "amount": money(activity.amount),
+    }
+
+
 def chosen_transfer(pk, claimed):
     try:
         entry = JournalEntry.objects.prefetch_related("lines").get(pk=pk)
@@ -506,7 +513,10 @@ def chosen_transfer(pk, claimed):
     "Book statement rows against one bank, cash, or credit card account, one transaction per row. Run with dry_run=true first and show the user the result; nothing is posted unless dry_run is false and every row is valid. Rows already imported are skipped. "
     "A row categorized to another bank, cash, or credit card account is a transfer: if exactly one existing transaction already records it (same two accounts, same amount to the cent, dated within the transfer match window, not yet linked to this statement, in an open month), the row comes back matched_transfer and is linked to that transaction instead of being posted again. "
     "If several match, the row comes back ambiguous_transfer with candidate_transaction_ids and is not posted; import it again with match_transaction_id or force_new on that row. "
-    "Rows not categorized as transfers that look like one carry a possible_transfer warning.",
+    "Rows not categorized as transfers that look like one carry a possible_transfer warning. "
+    "Owner money: give owner_id and owner_activity_kind on a row to post it as owner activity tagged to that owner (category must be the matching owner equity or loan account). "
+    "A row categorized to an owner equity or loan account whose amount matches an existing owner activity with no statement link yet (same bank or cash account, same amount and direction to the cent, dated within the transfer match window, open month, and the same owner and kind when given) comes back matched_owner_activity and is linked to it instead of being posted; several matches come back ambiguous_owner_activity with candidate_transaction_ids, resolved like ambiguous_transfer. "
+    "Other rows that match such an unlinked owner activity carry a possible_owner_activity warning.",
     {
         "statement_account_id": {"type": "integer", "description": "The bank, cash, or credit card account the statement belongs to."},
         "rows": {"type": "array", "items": IMPORT_ROW, "maxItems": MAX_IMPORT_ROWS},
@@ -557,14 +567,49 @@ def import_transactions(user, args):
                 except ToolError:
                     category = None
 
+                owner = get_contact(row["owner_id"], "owner_id") if row["owner_id"] is not None else None
+                kind = row["owner_activity_kind"]
+                has_owner_fields = owner is not None or kind is not None
+                if has_owner_fields:
+                    if category is None:
+                        get_account(row["category_account_id"], "category_account_id")
+                    problem = owner_links.check_row_fields(owner=owner, kind=kind, category=category, amount=row["amount"])
+                    if problem:
+                        raise ToolError(problem)
+                    if statement_account.subtype not in owner_links.OWNER_CASH_SUBTYPES:
+                        raise ToolError(f"Owner activity moves through a bank or cash account, and {statement_account} is not one. Book this row without owner_id and owner_activity_kind.")
+                    if row["contact_id"] not in (None, "") and str(row["contact_id"]) != str(owner.pk):
+                        raise ToolError("contact_id must be left out or equal owner_id on an owner activity row.")
+                owner_row = has_owner_fields or owner_links.is_owner_account(category)
+
                 matched = None
+                matched_activity = None
                 if row["match_transaction_id"] is not None:
                     if category is None:
                         get_account(row["category_account_id"], "category_account_id")
-                    matched = chosen_transfer(row["match_transaction_id"], claimed)
-                    problem = transfers.explain_mismatch(entry=matched, statement_account=statement_account, category=category, row=row, window_days=window_days)
+                    chosen = chosen_transfer(row["match_transaction_id"], claimed)
+                    chosen_activity = owner_links.activities_queryset().filter(journal_entry=chosen).first()
+                    if chosen_activity is not None:
+                        problem = owner_links.explain_mismatch(activity=chosen_activity, statement_account=statement_account, row=row, window_days=window_days, owner=owner, kind=kind, category=category)
+                        matched_activity = chosen_activity
+                    elif has_owner_fields:
+                        problem = f"transaction #{chosen.pk} is not an owner activity. Call list_unlinked_owner_activity for ones that can be linked."
+                    else:
+                        problem = transfers.explain_mismatch(entry=chosen, statement_account=statement_account, category=category, row=row, window_days=window_days)
+                        matched = chosen
                     if problem:
                         raise ToolError(f"match_transaction_id: {problem}")
+                elif category is not None and not row["force_new"] and owner_row:
+                    found = owner_links.candidates(statement_account=statement_account, row=row, window_days=window_days, owner=owner, kind=kind, category=category, exclude_entry_ids=claimed)
+                    if len(found) > 1:
+                        result.update(
+                            status="ambiguous_owner_activity",
+                            category=str(category),
+                            candidate_transaction_ids=[activity.journal_entry_id for activity in found],
+                            candidates=[owner_activity_candidate(activity) for activity in found],
+                        )
+                        continue
+                    matched_activity = found[0] if found else None
                 elif category is not None and not row["force_new"] and transfers.is_cash_account(category) and category != statement_account:
                     candidates = transfers.transfer_candidates(statement_account=statement_account, row=row, window_days=window_days, other_account=category, exclude_ids=claimed)
                     if len(candidates) > 1:
@@ -582,16 +627,51 @@ def import_transactions(user, args):
                         transfers.link_import_ref(entry=matched, account=statement_account, ref=ref, user=user, row=row)
                     result.update(status="matched_transfer", category=str(category), matched_transaction_id=matched.pk, entry=transfer_ref(matched))
                     continue
+                if matched_activity is not None:
+                    claimed.add(matched_activity.journal_entry_id)
+                    if not dry_run:
+                        owner_links.link(activity=matched_activity, account=statement_account, ref=ref, user=user, row=row)
+                    result.update(
+                        status="matched_owner_activity",
+                        category=str(category),
+                        matched_transaction_id=matched_activity.journal_entry_id,
+                        owner_activity=owner_activity_candidate(matched_activity),
+                        entry=transfer_ref(matched_activity.journal_entry),
+                    )
+                    continue
 
                 warnings = []
                 if category is not None and not row["force_new"] and not transfers.is_cash_account(category):
                     lookalikes = transfers.transfer_candidates(statement_account=statement_account, row=row, window_days=window_days, exclude_ids=claimed)
                     warnings = [f"possible_transfer: matches transaction #{entry.pk}" for entry in lookalikes]
+                if category is not None and not row["force_new"] and not owner_row and not transfers.is_cash_account(category):
+                    for activity in owner_links.candidates(statement_account=statement_account, row=row, window_days=window_days, exclude_entry_ids=claimed):
+                        warnings.append(f"possible_owner_activity: matches owner activity #{activity.pk} (transaction #{activity.journal_entry_id}, {activity.get_kind_display().lower()} by {activity.owner.name} on {activity.journal_entry.date.isoformat()}), which has no statement row linked yet")
                 duplicates = possible_duplicates(statement_account, row, seen_refs)
                 if duplicates:
                     result["possible_duplicates"] = duplicates
                 if category is None:
                     category = get_account(row["category_account_id"], "category_account_id")
+                if has_owner_fields:
+                    with transaction.atomic():
+                        activity = create_owner_activity(
+                            owner=owner,
+                            kind=kind,
+                            activity_date=row["date"],
+                            amount=abs(row["amount"]),
+                            cash_account=statement_account,
+                            offset_account=category,
+                            memo=row["memo"] or f"Statement: {row['description']}",
+                            user=user,
+                            import_ref=ref,
+                        )
+                    result.update(status="ready", category=str(category), owner={"id": owner.pk, "name": owner.name}, owner_activity_kind=kind)
+                    if warnings:
+                        result["warnings"] = warnings
+                    if not dry_run:
+                        result["entry"] = {"id": activity.journal_entry.pk, "number": activity.journal_entry.number}
+                        result["owner_activity_id"] = activity.pk
+                    continue
                 amount = abs(row["amount"])
                 statement_side = {"debit": amount, "credit": 0} if row["amount"] > 0 else {"debit": 0, "credit": amount}
                 category_side = {"debit": statement_side["credit"], "credit": statement_side["debit"]}
@@ -623,6 +703,7 @@ def import_transactions(user, args):
         counts["possible_duplicate"] = sum(1 for result in results if result.get("possible_duplicates"))
         counts.setdefault("matched_transfer", 0)
         counts.setdefault("ambiguous_transfer", 0)
+        # Present only when a row has one, so imports without owner money report exactly as before.
         failed = counts.get("error", 0)
         if dry_run or failed:
             transaction.set_rollback(True)
@@ -641,6 +722,10 @@ def import_transactions(user, args):
             outcome += f" Linked {counts['matched_transfer']} row(s) to transfers already on the books."
         if counts["ambiguous_transfer"]:
             outcome += f" {counts['ambiguous_transfer']} row(s) match more than one existing transfer and were not posted: import them again with match_transaction_id or force_new."
+        if counts.get("matched_owner_activity"):
+            outcome += f" Linked {counts['matched_owner_activity']} row(s) to owner activity already on the books."
+        if counts.get("ambiguous_owner_activity"):
+            outcome += f" {counts['ambiguous_owner_activity']} row(s) match more than one existing owner activity and were not posted: import them again with match_transaction_id or force_new."
         # The account is up to date through this statement even when every row was already booked.
         mark_synced(statement_account)
     return {"outcome": outcome, "dry_run": dry_run, "statement_account": str(statement_account), "transfer_match_window_days": window_days, "counts": counts, "rows": results}
@@ -682,6 +767,98 @@ def list_unlinked_transfers(user, args):
     return {"start": start.isoformat(), "end": end.isoformat(), "transfer_match_window_days": transfers.match_window_days(), "transfers": items}
 
 
+@tool(
+    "list_unlinked_owner_activity",
+    "List owner contributions, draws, loans, and loan repayments that have no bank or cash statement row linked yet. "
+    "Importing that statement row (categorized to the activity's owner equity or loan account) links it as matched_owner_activity; link_owner_activity_to_statement links one by hand. "
+    "statement_amount is what the bank row should show, signed from the cash account's view: positive for money in, negative for money out. Deleted activity is left out. Nothing is changed.",
+    {
+        "start": {"type": "string", "description": "YYYY-MM-DD"},
+        "end": {"type": "string", "description": "YYYY-MM-DD"},
+        "account_id": {"type": "integer", "description": "Only activity through this bank or cash account."},
+        "owner_id": {"type": "integer", "description": "Only this owner's activity."},
+    },
+    required=("start", "end"),
+)
+def list_unlinked_owner_activity(user, args):
+    start = parse_date(required(args, "start"), "start")
+    end = parse_date(required(args, "end"), "end")
+    if start > end:
+        raise ToolError("start must be on or before end.")
+    account = get_account(args["account_id"]) if args.get("account_id") is not None else None
+    owner = get_owner(args["owner_id"]) if args.get("owner_id") is not None else None
+    items = []
+    for item in owner_links.unlinked(start=start, end=end, account=account, owner=owner):
+        activity = item["activity"]
+        entry = activity.journal_entry
+        items.append({
+            "id": activity.pk,
+            "transaction_id": entry.pk,
+            "number": entry.number,
+            "date": entry.date.isoformat(),
+            "owner": {"id": activity.owner_id, "name": activity.owner.name},
+            "kind": activity.kind,
+            "amount": money(activity.amount),
+            "cash_account": account_ref(item["cash_account"]),
+            "offset_account": account_ref(owner_links.offset_account(activity)) if owner_links.offset_account(activity) else None,
+            "memo": entry.memo,
+            "statement_amount": money(item["statement_amount"]),
+            "period_closed": item["period_closed"],
+        })
+    return {"start": start.isoformat(), "end": end.isoformat(), "transfer_match_window_days": transfers.match_window_days(), "activities": items}
+
+
+@tool(
+    "link_owner_activity_to_statement",
+    "Tie an existing owner activity to its bank or cash statement row without posting anything: the row's import ref is computed exactly as import_transactions would and stored on the activity's transaction, so importing that statement later skips the row as already imported. "
+    "Give the row as the statement shows it. Refused when the account or signed amount does not match the activity, the activity is already linked to that account's statement, the row is already booked, or the activity's month is closed. "
+    "Run with dry_run=true first and link only after the user approves.",
+    {
+        "owner_activity_id": {"type": "integer", "description": "From list_unlinked_owner_activity or list_owner_activity."},
+        "statement_account_id": {"type": "integer", "description": "The bank or cash account whose statement shows the row."},
+        "date": {"type": "string", "description": "The row's date, YYYY-MM-DD."},
+        "description": {"type": "string", "description": "The row's description exactly as on the statement, as it would be sent to import_transactions."},
+        "amount": {"type": "string", "description": "Signed from the statement account's view, as import_transactions takes it: positive for a contribution or owner loan, negative for a draw or repayment."},
+        "reference": {"type": "string", "description": "The bank's own transaction id, if the statement has one."},
+        "occurrence": {"type": "integer", "default": 0, "minimum": 0, "description": "Only for rows without a reference: when the statement has several identical rows (same date, amount, and description), which one this is, counting from 0 in statement order."},
+        "dry_run": {"type": "boolean", "default": True},
+    },
+    required=("owner_activity_id", "statement_account_id", "date", "description", "amount"),
+    minimum_role=UserProfile.Role.BOOKKEEPER,
+    read_only=False,
+)
+def link_owner_activity_to_statement(user, args):
+    try:
+        activity = owner_links.activities_queryset().get(pk=required(args, "owner_activity_id"))
+    except (OwnerActivity.DoesNotExist, ValueError, TypeError) as exc:
+        raise ToolError(f"owner_activity_id {args.get('owner_activity_id')!r} is not an owner activity. Call list_unlinked_owner_activity for valid ids.") from exc
+    statement_account = get_account(required(args, "statement_account_id"), "statement_account_id")
+    occurrence = args.get("occurrence", 0)
+    if isinstance(occurrence, bool) or not isinstance(occurrence, int):
+        raise ToolError("occurrence must be a whole number.")
+    dry_run = args.get("dry_run", True) is not False
+    with transaction.atomic():
+        linked = owner_links.link_to_statement_row(
+            activity=activity,
+            statement_account=statement_account,
+            row_date=parse_date(required(args, "date")),
+            description=required(args, "description"),
+            amount=parse_amount(required(args, "amount")),
+            reference=args.get("reference") or "",
+            occurrence=occurrence,
+            user=user,
+            dry_run=dry_run,
+        )
+    return {
+        "outcome": "Dry run only: nothing was linked." if dry_run else f"Linked owner activity #{activity.pk} to the {statement_account} statement row.",
+        "dry_run": dry_run,
+        "status": "ready" if dry_run else "linked",
+        "import_ref": linked["import_ref"],
+        "warnings": linked["warnings"],
+        "activity": owner_activity_summary(get_owner_activity(activity.pk)),
+    }
+
+
 def clean_import_row(raw):
     if not isinstance(raw, dict):
         raise ToolError("Each row must be an object.")
@@ -699,6 +876,12 @@ def clean_import_row(raw):
         raise ToolError("force_new must be true or false.")
     if match_id is not None and force_new:
         raise ToolError("Pass match_transaction_id or force_new, not both.")
+    owner_id = raw.get("owner_id")
+    if owner_id is not None and (isinstance(owner_id, bool) or not isinstance(owner_id, int)):
+        raise ToolError(f"owner_id must be a contact id, not {owner_id!r}.")
+    owner_kind = raw.get("owner_activity_kind")
+    if owner_kind is not None and owner_kind not in OwnerActivity.Kind.values:
+        raise ToolError(f"owner_activity_kind must be one of {', '.join(OwnerActivity.Kind.values)}, not {owner_kind!r}.")
     return {
         "date": parse_date(required(raw, "date")),
         "description": description[:240],
@@ -707,6 +890,9 @@ def clean_import_row(raw):
         "memo": str(raw.get("memo") or "").strip(),
         "match_transaction_id": match_id,
         "force_new": force_new,
+        "contact_id": raw.get("contact_id"),
+        "owner_id": owner_id,
+        "owner_activity_kind": owner_kind,
     }
 
 
@@ -1089,7 +1275,8 @@ def owner_activity_accounts(activity):
     return cash, offset
 
 
-def owner_activity_summary(activity):
+def owner_activity_summary(activity, links=None):
+    """links: this activity's statement links, when already fetched for a whole list."""
     entry = activity.journal_entry
     cash, offset = owner_activity_accounts(activity)
     return {
@@ -1102,6 +1289,7 @@ def owner_activity_summary(activity):
         "offset_account": account_ref(offset) if offset else None,
         "memo": entry.memo,
         "transaction": {"id": entry.pk, "number": entry.number, "status": entry.status},
+        "statement_links": links if links is not None else owner_links.statement_links([activity])[activity.pk],
     }
 
 
@@ -1155,7 +1343,9 @@ def list_owner_activity(user, args):
     if args.get("end"):
         activities = activities.filter(journal_entry__date__lte=parse_date(args["end"], "end"))
     limit = min(max(int(args.get("limit") or 100), 1), 500)
-    return {"activities": [owner_activity_summary(item) for item in activities[:limit]]}
+    activities = list(activities[:limit])
+    links = owner_links.statement_links(activities)
+    return {"activities": [owner_activity_summary(item, links[item.pk]) for item in activities]}
 
 
 @tool(

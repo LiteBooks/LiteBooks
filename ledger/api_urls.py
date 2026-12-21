@@ -27,6 +27,7 @@ urlpatterns = [
     path("documents/<int:pk>/payment/", api.payment_api, name="api-payment"),
     path("owners/", api.owners_api, name="api-owners"),
     path("owners/activity/<int:pk>/", api.owner_activity_api, name="api-owner-activity"),
+    path("owners/activity/<int:pk>/link/", api.owner_activity_link_api, name="api-owner-activity-link"),
     path("reports/partner-allocation/", api.partnership_report_api, {"report": "partner-allocation"}, name="api-report-partner-allocation"),
     path("reports/capital-rollforward/", api.partnership_report_api, {"report": "capital-rollforward"}, name="api-report-capital-rollforward"),
     path("reports/<slug:report>/csv/", api.partnership_report_csv_api, name="api-report-csv"),
