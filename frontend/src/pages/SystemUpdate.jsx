@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText,
-  DialogTitle, Divider, LinearProgress, Link, Paper, Stack, Typography,
-} from "@mui/material";
-import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
-import ErrorOutlineRounded from "@mui/icons-material/ErrorOutlineRounded";
-import RefreshRounded from "@mui/icons-material/RefreshRounded";
-import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
+import { motion } from "motion/react";
+import { CircleAlert, CircleCheck, Download, ExternalLink, RefreshCw } from "lucide-react";
 import { api } from "../api";
-import { ErrorState, formatDate, Page, PageLoading } from "../components/Common";
+import { ErrorState, formatDate, plural } from "../components/Common";
 import { useApp } from "../context";
+import {
+  Badge, Button, Callout, Card, CardContent, CardFooter, CardHeader, ConfirmDialog, DescriptionList, Page, Skeleton, Spinner,
+} from "@/components/ui";
 
 const POLL_INTERVAL = 2000;
 const RESTART_GRACE_MS = 5 * 60 * 1000;
@@ -23,54 +20,69 @@ const STEP_LABELS = {
   done: "Done",
 };
 
-function Mono({ children, sx }) {
-  return <Box component="code" sx={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 13, ...sx }}>{children}</Box>;
+const PAGE = { title: "Software update", description: "Install new versions of LiteBooks.", width: "medium" };
+
+/** A commit SHA or version identifier, in regular text with tabular figures. */
+function Sha({ children }) {
+  return <span className="num text-muted-foreground">{children}</span>;
+}
+
+function CardTitle({ icon: Icon, iconClass, children }) {
+  return <span className="flex items-center gap-2">{Icon && <Icon className={iconClass || "size-4"} />}{children}</span>;
 }
 
 function LogBlock({ text }) {
-  const endRef = useRef(null);
-  useEffect(() => { endRef.current?.scrollIntoView({ block: "nearest" }); }, [text]);
+  const boxRef = useRef(null);
+  useEffect(() => { if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [text]);
   if (!text) return null;
   return (
-    <Box sx={{ mt: 2, p: 1.5, maxHeight: 320, overflow: "auto", bgcolor: "#10231F", color: "#D7E8E2", borderRadius: 1, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+    <div ref={boxRef} className="mt-4 max-h-80 overflow-auto rounded-lg border border-border bg-surface-2 px-3 py-2.5 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-foreground">
       {text}
-      <div ref={endRef} />
-    </Box>
+    </div>
+  );
+}
+
+function ProgressBar() {
+  return (
+    <div className="h-1 overflow-hidden rounded-full bg-accent" role="progressbar" aria-label="Update in progress">
+      <motion.div className="h-full w-1/3 rounded-full bg-primary" initial={{ x: "-100%" }} animate={{ x: "300%" }} transition={{ repeat: Infinity, duration: 1.4, ease: "easeInOut" }} />
+    </div>
   );
 }
 
 function VersionCard({ current, state }) {
   return (
-    <Paper variant="outlined" sx={{ p: 2.5 }}>
-      <Typography variant="h2" sx={{ mb: 1.5 }}>Installed version</Typography>
-      <Stack spacing={0.75}>
-        <Typography><strong>LiteBooks {current.version}</strong> <Mono sx={{ color: "text.secondary" }}>{current.short_sha}</Mono></Typography>
-        {current.built_at && current.built_at !== "unknown" && <Typography variant="body2" color="text.secondary">Built {formatDate(current.built_at, { dateStyle: "medium", timeStyle: "short" })}</Typography>}
-        <Typography variant="body2" color="text.secondary">
-          {state.channel === "releases"
-            ? <>Following releases of <Mono>{state.repo}</Mono></>
-            : <>Tracking <Mono>{state.repo}</Mono> on <Mono>{state.branch}</Mono></>}
-        </Typography>
-        {state.last_checked_at && <Typography variant="body2" color="text.secondary">Last checked {formatDate(state.last_checked_at, { dateStyle: "medium", timeStyle: "short" })}</Typography>}
-      </Stack>
-    </Paper>
+    <Card>
+      <CardHeader title="Installed version" />
+      <CardContent>
+        <DescriptionList
+          columns={2}
+          items={[
+            ["Version", <>LiteBooks {current.version} <Sha>{current.short_sha}</Sha></>],
+            current.built_at && current.built_at !== "unknown" && ["Built", formatDate(current.built_at, { dateStyle: "medium", timeStyle: "short" })],
+            [state.channel === "releases" ? "Following releases of" : "Tracking", state.channel === "releases" ? state.repo : <>{state.repo} on {state.branch}</>],
+            ["Last checked", state.last_checked_at ? formatDate(state.last_checked_at, { dateStyle: "medium", timeStyle: "short" }) : "Never"],
+          ]}
+        />
+      </CardContent>
+    </Card>
   );
 }
 
 function CommitList({ commits }) {
   if (!commits?.length) return null;
   return (
-    <Box sx={{ mt: 2 }}>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Changes since your version</Typography>
-      <Stack spacing={0.75} sx={{ maxHeight: 260, overflow: "auto", pr: 1 }}>
+    <div>
+      <p className="mb-2 text-sm font-medium text-foreground">Changes since your version</p>
+      <ul className="max-h-64 divide-y divide-border overflow-auto rounded-lg border border-border">
         {commits.map((commit) => (
-          <Box key={commit.sha} sx={{ display: "flex", gap: 1.25, alignItems: "baseline" }}>
-            <Mono sx={{ color: "text.secondary", flexShrink: 0 }}>{commit.sha}</Mono>
-            <Typography variant="body2" sx={{ minWidth: 0 }}>{commit.message}</Typography>
-          </Box>
+          <li key={commit.sha} className="flex items-baseline gap-3 px-3 py-2 text-sm">
+            <span className="num w-16 shrink-0 text-[13px] text-muted-foreground">{commit.sha}</span>
+            <span className="min-w-0 text-foreground">{commit.message}</span>
+          </li>
         ))}
-      </Stack>
-    </Box>
+      </ul>
+    </div>
   );
 }
 
@@ -164,8 +176,17 @@ export default function SystemUpdatePage() {
     }
   };
 
-  if (!data && !error) return <PageLoading title="Software update" />;
-  if (error) return <Page title="Software update" crumbs={[{ label: "Settings" }, { label: "Updates" }]}><ErrorState error={error} /></Page>;
+  if (!data && !error) {
+    return (
+      <Page {...PAGE}>
+        <div className="space-y-6">
+          <Card><CardContent className="space-y-3 pt-5"><Skeleton className="h-4 w-48" /><Skeleton className="h-3.5 w-72" /></CardContent></Card>
+          <Card><CardContent className="grid gap-4 pt-5 sm:grid-cols-2">{[0, 1, 2, 3].map((index) => <div key={index} className="space-y-2"><Skeleton className="h-3 w-20" /><Skeleton className="h-4 w-40" /></div>)}</CardContent></Card>
+        </div>
+      </Page>
+    );
+  }
+  if (error) return <Page {...PAGE}><ErrorState error={error} /></Page>;
 
   const { current, state } = data;
   const failed = run && run.status === "failed";
@@ -177,121 +198,124 @@ export default function SystemUpdatePage() {
   const movedOn = Boolean(failed && !landed && run.from_sha && run.from_sha !== current.short_sha);
 
   return (
-    <Page title="Software update" eyebrow="System" crumbs={[{ label: "Settings" }, { label: "Updates" }]}>
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "minmax(0, 1.6fr) 360px" }, gap: 3, alignItems: "start" }}>
-        <Stack spacing={3}>
-          {!state.enabled && <Alert severity="info">Software updates are disabled on this installation (<Mono>LITEBOOKS_UPDATES_ENABLED=false</Mono>).</Alert>}
+    <Page
+      {...PAGE}
+      actions={(
+        <Button loading={checking} disabled={active || !state.enabled} onClick={check}>
+          {!checking && <RefreshCw />}{checking ? "Checking…" : "Check for updates"}
+        </Button>
+      )}
+    >
+      <div className="space-y-6">
+        {!state.enabled && (
+          <Callout title="Updates are turned off">
+            Software updates are disabled on this installation (LITEBOOKS_UPDATES_ENABLED=false).
+          </Callout>
+        )}
 
-          {active && (
-            <Paper variant="outlined" sx={{ p: 2.5, borderColor: "primary.main" }}>
-              <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", mb: 1.5 }}>
-                <CircularProgress size={20} />
-                <Typography variant="h2" sx={{ m: 0 }}>
-                  {restarting ? "Restarting LiteBooks…" : STEP_LABELS[run.step] || "Updating"}
-                </Typography>
-                <Chip size="small" variant="outlined" label={`${run.from_sha} → ${run.to_sha}`} />
-              </Stack>
-              <LinearProgress />
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-                {restarting
-                  ? "The application is being replaced. This page will come back on its own — do not close it or power off the server."
-                  : "A database backup is taken before anything changes."}
-              </Typography>
+        {active && (
+          <Card>
+            <CardHeader
+              title={<CardTitle icon={Spinner} iconClass="size-4 text-primary">{restarting ? "Restarting LiteBooks…" : STEP_LABELS[run.step] || "Updating"}</CardTitle>}
+              description={restarting
+                ? "The application is being replaced. This page will come back on its own — do not close it or power off the server."
+                : "A database backup is taken before anything changes."}
+              action={<Badge tone="primary"><span className="num">{run.from_sha} → {run.to_sha}</span></Badge>}
+            />
+            <CardContent>
+              <ProgressBar />
               <LogBlock text={run.log} />
-            </Paper>
-          )}
+            </CardContent>
+          </Card>
+        )}
 
-          {failed && (
-            <Paper variant="outlined" sx={{ p: 2.5, borderColor: "error.main" }}>
-              <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", mb: 1 }}>
-                <ErrorOutlineRounded color="error" />
-                <Typography variant="h2" sx={{ m: 0 }}>Update failed</Typography>
-                <Chip size="small" color="error" variant="outlined" label={STEP_LABELS[run.step] || run.step} />
-              </Stack>
+        {failed && (
+          <Card>
+            <CardHeader
+              title={<CardTitle icon={CircleAlert} iconClass="size-4 text-danger">Update failed</CardTitle>}
+              action={<Badge tone="danger">{STEP_LABELS[run.step] || run.step}</Badge>}
+            />
+            <CardContent className="space-y-3">
               {landed ? (
-                <Alert severity="success" sx={{ mb: 1 }}>
-                  Your installation is already running <Mono>{run.to_sha}</Mono>. The new version was installed and is
+                <Callout tone="success">
+                  Your installation is already running <span className="num font-medium">{run.to_sha}</span>. The new version was installed and is
                   serving; only the final verification step did not confirm it, so there is nothing to restore.
-                </Alert>
+                </Callout>
               ) : movedOn ? (
-                <Alert severity="info" sx={{ mb: 1 }}>
-                  This is a report from an earlier attempt to install <Mono>{run.to_sha}</Mono>. Your installation has
-                  changed since and now runs <Mono>{current.short_sha}</Mono>, so the warning below no longer applies.
-                </Alert>
+                <Callout>
+                  This is a report from an earlier attempt to install <span className="num font-medium">{run.to_sha}</span>. Your installation has
+                  changed since and now runs <span className="num font-medium">{current.short_sha}</span>, so the warning below no longer applies.
+                </Callout>
               ) : (
-                <Typography variant="body2" color="text.secondary">
+                <p className="text-sm text-muted-foreground">
                   LiteBooks was not rolled back automatically: database migrations may already have run, and reverting the
                   application without reverting the database can leave the two out of step. Use the backup below to restore if needed.
-                </Typography>
+                </p>
               )}
-              {run.backup_path && <Typography variant="body2" sx={{ mt: 1 }}>Pre-update backup: <Mono>{run.backup_path}</Mono></Typography>}
+              {run.backup_path && <p className="text-sm text-foreground">Pre-update backup: <span className="text-muted-foreground break-all">{run.backup_path}</span></p>}
               <LogBlock text={run.log} />
-            </Paper>
-          )}
+            </CardContent>
+          </Card>
+        )}
 
-          {!active && state.update_available && (
-            <Paper variant="outlined" sx={{ p: 2.5, borderColor: "primary.main" }}>
-              <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", mb: 1 }}>
-                <SystemUpdateAltRounded color="primary" />
-                <Typography variant="h2" sx={{ m: 0 }}>{state.latest_version ? `LiteBooks ${state.latest_version} is available` : "Update available"}</Typography>
-                <Chip size="small" color="primary" variant="outlined" label={`${state.commits_behind} commit${state.commits_behind === 1 ? "" : "s"} behind`} />
-              </Stack>
-              <Typography variant="body2" color="text.secondary">
+        {!active && state.update_available && (
+          <Card>
+            <CardHeader
+              title={<CardTitle icon={Download} iconClass="size-4 text-primary">{state.latest_version ? `LiteBooks ${state.latest_version} is available` : "Update available"}</CardTitle>}
+              action={<Badge tone="primary">{plural(state.commits_behind, "commit")} behind</Badge>}
+            >
+              <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
                 {state.latest_version
-                  ? <>{current.version} → {state.latest_version}</>
-                  : <><Mono>{current.short_sha}</Mono> → <Mono>{state.latest_short_sha}</Mono></>}
-                {state.latest_committed_at && ` · ${state.latest_version ? "Released" : ""} ${formatDate(state.latest_committed_at, { dateStyle: "medium" })}`}
-                {state.latest_release_url && <> · <Link href={state.latest_release_url} target="_blank" rel="noopener noreferrer">Release notes</Link></>}
-              </Typography>
-              <CommitList commits={state.commit_log} />
-              <Divider sx={{ my: 2 }} />
-              {canApply ? (
-                <Button variant="contained" startIcon={<SystemUpdateAltRounded />} onClick={() => setConfirming(true)}>Update now</Button>
-              ) : (
-                <Alert severity="info">Only an owner can install updates.</Alert>
-              )}
-            </Paper>
-          )}
+                  ? <span className="num">{current.version} → {state.latest_version}</span>
+                  : <span className="num">{current.short_sha} → {state.latest_short_sha}</span>}
+                {state.latest_committed_at && <span>· {state.latest_version ? "Released " : ""}{formatDate(state.latest_committed_at, { dateStyle: "medium" })}</span>}
+                {state.latest_release_url && (
+                  <span>· <a href={state.latest_release_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">Release notes<ExternalLink className="size-3.5" /></a></span>
+                )}
+              </p>
+            </CardHeader>
+            {state.commit_log?.length > 0 && <CardContent><CommitList commits={state.commit_log} /></CardContent>}
+            <CardFooter className="justify-end">
+              {canApply
+                ? <Button variant="primary" onClick={() => setConfirming(true)}><Download />Update now</Button>
+                : <p className="mr-auto text-sm text-muted-foreground">Only an owner can install updates.</p>}
+            </CardFooter>
+          </Card>
+        )}
 
-          {!active && !state.update_available && state.enabled && (
-            <Paper variant="outlined" sx={{ p: 2.5 }}>
-              <Stack sx={{ alignItems: "center" }} direction="row" spacing={1.25}>
-                <CheckCircleRounded color="success" />
-                <Typography variant="h2" sx={{ m: 0 }}>LiteBooks is up to date</Typography>
-              </Stack>
-              {state.latest_sha && !state.image_available && state.latest_sha !== current.sha && (
-                <Alert severity="info" sx={{ mt: 2 }}>
-                  {state.latest_version ? <>LiteBooks {state.latest_version}</> : <>Commit <Mono>{state.latest_short_sha}</Mono></>} is newer than your version, but its image has not finished
+        {!active && !state.update_available && state.enabled && (
+          <Card>
+            <CardHeader
+              title={<CardTitle icon={CircleCheck} iconClass="size-4 text-success">LiteBooks is up to date</CardTitle>}
+            />
+            {state.latest_sha && !state.image_available && state.latest_sha !== current.sha && (
+              <CardContent>
+                <Callout>
+                  {state.latest_version ? <>LiteBooks {state.latest_version}</> : <>Commit <span className="num font-medium">{state.latest_short_sha}</span></>} is newer than your version, but its image has not finished
                   publishing yet. Check again in a few minutes.
-                </Alert>
-              )}
-            </Paper>
-          )}
+                </Callout>
+              </CardContent>
+            )}
+          </Card>
+        )}
 
-          {state.check_error && <Alert severity="warning">{state.check_error}</Alert>}
-        </Stack>
+        {state.check_error && <Callout tone="warning" title="Couldn't check for updates">{state.check_error}</Callout>}
 
-        <Stack spacing={2}>
-          <VersionCard current={current} state={state} />
-          <Button fullWidth variant="outlined" startIcon={<RefreshRounded />} disabled={checking || active || !state.enabled} onClick={check}>
-            {checking ? "Checking…" : "Check for updates"}
-          </Button>
-        </Stack>
-      </Box>
+        <VersionCard current={current} state={state} />
+      </div>
 
-      <Dialog open={confirming} onClose={() => setConfirming(false)}>
-        <DialogTitle>Update LiteBooks to {state.latest_version || state.latest_short_sha}?</DialogTitle>
-        <DialogContent>
-          <DialogContentText component="div">
-            <p>LiteBooks will back up the database, download the new version, and restart. This usually takes under a minute.</p>
-            <p>Everyone will be signed out briefly while the application restarts. Do not power off the server during the update.</p>
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setConfirming(false)} color="inherit">Cancel</Button>
-          <Button onClick={apply} variant="contained" disabled={applying}>{applying ? "Starting…" : "Back up and update"}</Button>
-        </DialogActions>
-      </Dialog>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={`Update LiteBooks to ${state.latest_version || state.latest_short_sha}?`}
+        description="LiteBooks will back up the database, download the new version, and restart. This usually takes under a minute."
+        confirmLabel={applying ? "Starting…" : "Back up and update"}
+        tone="primary"
+        loading={applying}
+        onConfirm={apply}
+      >
+        <p className="text-sm text-muted-foreground">Everyone will be signed out briefly while the application restarts. Do not power off the server during the update.</p>
+      </ConfirmDialog>
     </Page>
   );
 }
