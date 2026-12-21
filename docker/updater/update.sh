@@ -190,7 +190,7 @@ run_update() {
   log "Updating LiteBooks from ${from_sha:0:7} to ${target_sha:0:7} (${target_tag})"
 
   previous_tag="$(grep '^LITEBOOKS_TAG=' "${ENV_FILE}" 2>/dev/null | head -1 | cut -d= -f2-)"
-  log "Current image tag: ${previous_tag:-main}"
+  log "Current image tag: ${previous_tag:-latest}"
 
   step "backup" "Backing up the database"
   if ! take_backup "${from_sha:0:7}"; then

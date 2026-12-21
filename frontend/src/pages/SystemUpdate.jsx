@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText,
-  DialogTitle, Divider, LinearProgress, Paper, Stack, Typography,
+  DialogTitle, Divider, LinearProgress, Link, Paper, Stack, Typography,
 } from "@mui/material";
 import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
 import ErrorOutlineRounded from "@mui/icons-material/ErrorOutlineRounded";
@@ -46,7 +46,11 @@ function VersionCard({ current, state }) {
       <Stack spacing={0.75}>
         <Typography><strong>LiteBooks {current.version}</strong> <Mono sx={{ color: "text.secondary" }}>{current.short_sha}</Mono></Typography>
         {current.built_at && current.built_at !== "unknown" && <Typography variant="body2" color="text.secondary">Built {formatDate(current.built_at, { dateStyle: "medium", timeStyle: "short" })}</Typography>}
-        <Typography variant="body2" color="text.secondary">Tracking <Mono>{state.repo}</Mono> on <Mono>{state.branch}</Mono></Typography>
+        <Typography variant="body2" color="text.secondary">
+          {state.channel === "releases"
+            ? <>Following releases of <Mono>{state.repo}</Mono></>
+            : <>Tracking <Mono>{state.repo}</Mono> on <Mono>{state.branch}</Mono></>}
+        </Typography>
         {state.last_checked_at && <Typography variant="body2" color="text.secondary">Last checked {formatDate(state.last_checked_at, { dateStyle: "medium", timeStyle: "short" })}</Typography>}
       </Stack>
     </Paper>
@@ -229,12 +233,15 @@ export default function SystemUpdatePage() {
             <Paper variant="outlined" sx={{ p: 2.5, borderColor: "primary.main" }}>
               <Stack direction="row" spacing={1.25} sx={{ alignItems: "center", mb: 1 }}>
                 <SystemUpdateAltRounded color="primary" />
-                <Typography variant="h2" sx={{ m: 0 }}>Update available</Typography>
+                <Typography variant="h2" sx={{ m: 0 }}>{state.latest_version ? `LiteBooks ${state.latest_version} is available` : "Update available"}</Typography>
                 <Chip size="small" color="primary" variant="outlined" label={`${state.commits_behind} commit${state.commits_behind === 1 ? "" : "s"} behind`} />
               </Stack>
               <Typography variant="body2" color="text.secondary">
-                <Mono>{current.short_sha}</Mono> → <Mono>{state.latest_short_sha}</Mono>
-                {state.latest_committed_at && ` · ${formatDate(state.latest_committed_at, { dateStyle: "medium" })}`}
+                {state.latest_version
+                  ? <>{current.version} → {state.latest_version}</>
+                  : <><Mono>{current.short_sha}</Mono> → <Mono>{state.latest_short_sha}</Mono></>}
+                {state.latest_committed_at && ` · ${state.latest_version ? "Released" : ""} ${formatDate(state.latest_committed_at, { dateStyle: "medium" })}`}
+                {state.latest_release_url && <> · <Link href={state.latest_release_url} target="_blank" rel="noopener noreferrer">Release notes</Link></>}
               </Typography>
               <CommitList commits={state.commit_log} />
               <Divider sx={{ my: 2 }} />
@@ -254,7 +261,7 @@ export default function SystemUpdatePage() {
               </Stack>
               {state.latest_sha && !state.image_available && state.latest_sha !== current.sha && (
                 <Alert severity="info" sx={{ mt: 2 }}>
-                  Commit <Mono>{state.latest_short_sha}</Mono> is newer than your version, but its image has not finished
+                  {state.latest_version ? <>LiteBooks {state.latest_version}</> : <>Commit <Mono>{state.latest_short_sha}</Mono></>} is newer than your version, but its image has not finished
                   publishing yet. Check again in a few minutes.
                 </Alert>
               )}
@@ -273,7 +280,7 @@ export default function SystemUpdatePage() {
       </Box>
 
       <Dialog open={confirming} onClose={() => setConfirming(false)}>
-        <DialogTitle>Update LiteBooks to {state.latest_short_sha}?</DialogTitle>
+        <DialogTitle>Update LiteBooks to {state.latest_version || state.latest_short_sha}?</DialogTitle>
         <DialogContent>
           <DialogContentText component="div">
             <p>LiteBooks will back up the database, download the new version, and restart. This usually takes under a minute.</p>
