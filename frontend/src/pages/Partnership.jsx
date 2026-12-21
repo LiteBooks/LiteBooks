@@ -1,12 +1,12 @@
 import { useEffect, useId, useState } from "react";
-import { CalendarX2, ChartPie, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarX2, ChartPie, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { ErrorState, fieldError, formatDate, formatMoney, LoadingState, Money, useApiData } from "../components/Common";
 import { OwnerTabs } from "../components/SectionNav";
 import { useApp } from "../context";
 import {
   Button, Callout, Card, CardContent, CardFooter, CardHeader, ConfirmDialog, DataTable, DatePicker, Dialog, EmptyState, Field,
-  FooterCell, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Page, Select, Textarea,
+  FooterCell, Input, MenuItem, MenuSeparator, Page, Select, Textarea,
 } from "@/components/ui";
 
 const blankPeriod = { label: "", effective_start: "", effective_end: "", percentage: "", notes: "", source_document: "" };
@@ -55,7 +55,12 @@ function InterestTable({ kind, ownerId, title, description, className }) {
     } catch (failure) { fail(failure); } finally { setSaving(false); }
   };
   const remove = async () => {
-    try { await api(`${baseUrl}${removing.id}/`, { method: "DELETE" }); notify("Ownership period deleted."); setRemoving(null); await reload(); } catch (failure) { notify(failure.message, "error"); }
+    let done = 0;
+    try {
+      for (const row of removing) { await api(`${baseUrl}${row.id}/`, { method: "DELETE" }); done += 1; }
+      notify(done > 1 ? `${done} ownership periods deleted.` : "Ownership period deleted."); setRemoving(null);
+    } catch (failure) { notify(done ? `${done} deleted, then: ${failure.message}` : failure.message, "error"); }
+    if (done) await reload();
   };
 
   const columns = [
@@ -65,18 +70,16 @@ function InterestTable({ kind, ownerId, title, description, className }) {
     { key: "effective_end", label: "Through", render: (row) => row.effective_end ? <span className="whitespace-nowrap">{formatDate(row.effective_end)}</span> : <span className="text-muted-foreground">Open</span> },
     { key: "source_document", label: "Source", headerClassName: "hidden md:table-cell", className: "hidden md:table-cell text-muted-foreground", render: (row) => row.source_document || "—" },
     { key: "notes", label: "Notes", headerClassName: "hidden lg:table-cell", className: "hidden lg:table-cell max-w-64 text-muted-foreground", render: (row) => <span className="line-clamp-2">{row.notes || "—"}</span> },
-    ...(canEdit ? [{ key: "actions", label: <span className="sr-only">Actions</span>, align: "right", className: "w-12", render: (row) => (
-      <Menu>
-        <MenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`Actions for the ${formatPct(row.percentage)} period`}><MoreHorizontal /></Button></MenuTrigger>
-        <MenuContent>
-          <MenuItem icon={Pencil} onSelect={() => open(row)}>Edit</MenuItem>
-          {!row.effective_end && <MenuItem icon={CalendarX2} onSelect={() => { setErrors({}); setEndDate(""); setEnding(row); }}>End period</MenuItem>}
-          <MenuSeparator />
-          <MenuItem icon={Trash2} tone="danger" onSelect={() => setRemoving(row)}>Delete</MenuItem>
-        </MenuContent>
-      </Menu>
-    ) }] : []),
   ];
+  const rowActions = canEdit ? (row) => (
+    <>
+      <MenuItem icon={Pencil} onSelect={() => open(row)}>Edit</MenuItem>
+      {!row.effective_end && <MenuItem icon={CalendarX2} onSelect={() => { setErrors({}); setEndDate(""); setEnding(row); }}>End period</MenuItem>}
+      <MenuSeparator />
+      <MenuItem icon={Trash2} tone="danger" onSelect={() => setRemoving([row])}>Delete</MenuItem>
+    </>
+  ) : undefined;
+  const batchActions = canEdit ? (rows) => <Button size="sm" variant="danger-ghost" onClick={() => setRemoving(rows)}><Trash2 />Delete</Button> : undefined;
 
   return (
     <Card className={className}>
@@ -91,6 +94,9 @@ function InterestTable({ kind, ownerId, title, description, className }) {
           className="border-t border-border"
           rows={data.periods}
           columns={columns}
+          rowActions={rowActions}
+          batchActions={batchActions}
+          rowLabel={(row) => `the ${formatPct(row.percentage)} period from ${formatDate(row.effective_start)}`}
           empty={<EmptyState
             icon={ChartPie}
             title="No ownership recorded"
@@ -150,9 +156,9 @@ function InterestTable({ kind, ownerId, title, description, className }) {
       <ConfirmDialog
         open={Boolean(removing)}
         onOpenChange={(next) => !next && setRemoving(null)}
-        title="Delete this ownership period?"
+        title={removing?.length > 1 ? `Delete ${removing.length} ownership periods?` : "Delete this ownership period?"}
         description="Use this only for a period entered by mistake. To record that an interest stopped, end it instead so the history stays intact."
-        confirmLabel="Delete period"
+        confirmLabel={removing?.length > 1 ? `Delete ${removing.length} periods` : "Delete period"}
         onConfirm={remove}
       />
     </Card>
